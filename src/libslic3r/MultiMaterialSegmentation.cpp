@@ -1554,16 +1554,24 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                         // Voronoi area to its depth, as it would without minimum_paint_depth, where the Voronoi area
                         // widens inwards.
                         const double min_area = sqr(scaled<double>(2. * min_width));
-                        ExPolygons   deep;
+                        ExPolygons        deep;
+                        std::vector<bool> deep_taken;
+                        ExPolygons        columns; // Kept apart: appending to the skin while iterating it would invalidate piece.
                         for (const ExPolygon &piece : skins[color_idx])
                             if (piece.area() < min_area) {
-                                if (deep.empty())
+                                if (deep.empty()) {
                                     deep = intersection_ex(voronoi[color_idx],
                                                            diff_ex(unclaimed, offset_ex(unclaimed, -scaled<float>(std::max(skin, depth_by_color[color_idx])))));
-                                for (const ExPolygon &column : deep)
-                                    if (!intersection_ex(ExPolygons{ column }, ExPolygons{ piece }).empty())
-                                        skins[color_idx].emplace_back(column);
+                                    deep_taken.assign(deep.size(), false);
+                                }
+                                for (size_t column_idx = 0; column_idx < deep.size(); ++column_idx)
+                                    if (!deep_taken[column_idx] && !intersection_ex(ExPolygons{ deep[column_idx] }, ExPolygons{ piece }).empty()) {
+                                        deep_taken[column_idx] = true;
+                                        columns.emplace_back(deep[column_idx]);
+                                    }
                             }
+                        if (!columns.empty())
+                            append(skins[color_idx], std::move(columns));
                         skins[color_idx] = union_ex(skins[color_idx]);
                     }
                 reached = skins;
