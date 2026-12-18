@@ -81,6 +81,21 @@ class Layer:
                         best, best_d = s, d
         return best, best_d
 
+    def covering(self, x, y, slack=0.05, radius=0.6):
+        """The extrusion that covers (x, y) within slack, the one reaching furthest past it if several do: the
+        nearest segment can be a thin gap fill beside a wall that covers the point."""
+        best, best_margin = None, -slack
+        g = self.grid()
+        r = int(math.ceil(radius / CELL))
+        cx, cy = int(math.floor(x / CELL)), int(math.floor(y / CELL))
+        for gx in range(cx - r, cx + r + 1):
+            for gy in range(cy - r, cy + r + 1):
+                for s in g.get((gx, gy), ()):
+                    margin = s[4] / 2 - seg_dist(x, y, s)
+                    if margin >= best_margin:
+                        best, best_margin = s, margin
+        return best
+
     def owner(self, x, y):
         inside = [tool for tool, loops in self.loops().items() if sum(point_in(x, y, l) for l in loops) % 2 == 1]
         if len(inside) == 1:
@@ -348,8 +363,8 @@ def surface_colours(layers, placement, check, truth, inset=0.12):
         while a0 + k * step <= a1 + 1e-9:
             th = math.radians(a0 + k * step)
             k += 1
-            seg, d = l.nearest(*placement.point(cx + (r - inset) * math.cos(th), cy + (r - inset) * math.sin(th)), radius=0.6)
-            if seg is None or d > seg[4] / 2 + 0.05:
+            seg = l.covering(*placement.point(cx + (r - inset) * math.cos(th), cy + (r - inset) * math.sin(th)))
+            if seg is None:
                 unprinted += 1
                 run, run_key = 0.0, None
                 continue
@@ -455,8 +470,8 @@ def analyze(spec, gcode_path):
             # (near a sloped surface the point can lie just outside its own layer's slice).
             printed_near = []
             for layer in by_z[max(0, idx - 1):idx + 2]:
-                seg, d = layer.nearest(*placement.point(x, y), radius=0.6)
-                printed_near.append(seg[5] + 1 if seg is not None and d <= seg[4] / 2 + 0.05 else None)
+                seg = layer.covering(*placement.point(x, y))
+                printed_near.append(seg[5] + 1 if seg is not None else None)
             if filament in printed_near:
                 continue
             own = printed_near[min(idx, 1)]

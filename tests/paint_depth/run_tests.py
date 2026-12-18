@@ -109,6 +109,11 @@ def zero_depth_copy(src, dst):
                 cfg = json.loads(data)
                 cfg['minimum_paint_depth'] = '0'
                 cfg['paint_keep_within_part'] = '0'
+                # A project that lists changed settings gets every key it does not list from the system preset.
+                changed = cfg.get('different_settings_to_system')
+                if changed:
+                    keys = set(filter(None, changed[0].split(';'))) | {'minimum_paint_depth', 'paint_keep_within_part'}
+                    changed[0] = ';'.join(sorted(keys))
                 if 'filament_minimum_paint_depth' in cfg:
                     cfg['filament_minimum_paint_depth'] = ['-1'] * len(cfg['filament_minimum_paint_depth'])
                 data = json.dumps(cfg, indent=4).encode()
