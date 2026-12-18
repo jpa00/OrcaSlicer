@@ -13,7 +13,8 @@ export ORCA_BUILD_ROOT=${ORCA_BUILD_ROOT:-/home/agent/orca-build}
 export PATH="$TOOLS/cmake/bin:$TOOLS/ninja:$PATH"
 export CMAKE_POLICY_VERSION_MINIMUM=3.5    # same cmake 4.x workaround as build_linux.sh
 # Commit the feature branch is based on; the baseline build is made from it.
-BASELINE_REV=${BASELINE_REV:-$(git -C "$CODE" merge-base HEAD upstream/main)}
+# The upstream release the branch is built on (its newest v* tag): the branch follows releases, not upstream main.
+BASELINE_REV=${BASELINE_REV:-$(git -C "$CODE" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD)}
 
 DEPS_BUILD="$ORCA_BUILD_ROOT/deps-build"
 DEPS_PREFIX="$DEPS_BUILD/OrcaSlicer_dep/usr/local"

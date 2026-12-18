@@ -21,7 +21,8 @@ Everything uses only the Python 3 standard library.
   (`cmake`, `ninja-build`, `clang` and `lld` from that list are not used).
 - cmake 4.3.0 and ninja in `../../../tools/` (`tools/cmake/bin/cmake`, `tools/ninja/ninja`, next to `code/`). `build.sh` puts them on `PATH`.
 - `python3`.
-- `upstream` remote fetched: the baseline build is made from `git merge-base HEAD upstream/main`.
+- `upstream` remote fetched with its tags: the baseline build is made from the upstream release the branch is
+  built on, its newest `v*` tag (`git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD`).
 
 The build trees live in `$ORCA_BUILD_ROOT` (default `/home/agent/orca-build`), outside the source
 tree. The source checkout sits on a mount without symlinks, and GMP's configure needs them.
@@ -111,3 +112,22 @@ Checks per fixture:
 - **d=0 vs baseline**: with `minimum_paint_depth` set to 0 and `paint_keep_within_part` off (unmodified Orca lets paint cross parts), the feature build's G-code equals the baseline build's. Only header/timestamp lines and the `; minimum_paint_depth` config line are ignored.
 
 `analyze_gcode.py fixtures/<name>.json <plate_1.gcode>` runs the probes of one fixture on any G-code.
+
+## Windows
+
+The scripts run unchanged on Windows with Python 3, given two things:
+
+- `taskset` on `PATH`: `tools/win/taskset/taskset.exe` (next to `code/`) is a minimal stand-in that pins a
+  program to N CPUs. Build it with `tools/win/taskset/build.bat` if it is missing.
+- explicit binaries, since the defaults are the Linux paths. Build the feature with `build_win.bat -ds --tests`,
+  and the baseline from a worktree at the release tag with `build_win.bat -s --deps-dir <feature>\deps\build`.
+
+From Git Bash, in `code/`:
+
+```bash
+export PATH="$PWD/../tools/win/taskset:$PATH" ORCA_BUILD_ROOT="$PWD/../win-test"
+python tests/paint_depth/run_tests.py --orca build/src/Release/orca-slicer.exe \
+    --baseline ../baseline/build/src/Release/orca-slicer.exe
+```
+
+Unit tests: `ctest --test-dir build/tests -C Release -LE RequiresApp --output-on-failure`.
