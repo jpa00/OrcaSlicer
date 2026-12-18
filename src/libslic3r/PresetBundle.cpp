@@ -361,6 +361,7 @@ static std::vector<std::string> s_project_options {
     // Mixed-color filament slots. Project-level parallel arrays indexed like filament_colour:
     // which slots are virtual mixes, their component filaments, blend ratios and the optional
     // Z-gradient description. Kept with the project so a saved 3mf round-trips the mix setup.
+    "filament_minimum_paint_depth", // Per-filament minimum_paint_depth overrides; project-only, never saved to the app config.
     "filament_is_mixed",
     "filament_mixed_components",
     "filament_mixed_sublayer_ratios",
@@ -4569,6 +4570,8 @@ void PresetBundle::set_num_filaments(unsigned int n, std::string new_color)
     ams_multi_color_filment.resize(n);
 
     resize_mixed_filament_metadata(project_config, old_slot_count, n);
+    if (auto* opt = project_config.option<ConfigOptionFloats>("filament_minimum_paint_depth"))
+        opt->values.resize(n, -1.);
 
     //BBS set new filament color to new_color
     if (!new_color.empty()) {
@@ -4639,6 +4642,8 @@ void PresetBundle::update_num_filaments(unsigned int to_del_flament_id)
     erase_or_resize(filament_multi_color->values);
     erase_or_resize(filament_color_type->values);
     erase_or_resize(ams_multi_color_filment);
+    if (auto *opt = project_config.option<ConfigOptionFloats>("filament_minimum_paint_depth"))
+        erase_or_resize(opt->values);
 
     // Mixed-color metadata. Component IDs reference other slots by 1-based index, so a deleted
     // *physical* filament must be remapped out of every mix before the arrays themselves shrink.
@@ -6679,10 +6684,15 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
 
         // Load the project config values. In published mode only the plate/bed geometry keys
         // cross over (the receiver must not inherit the author's filament/purge data).
+        // A project without paint depth overrides must not inherit the previous project's.
+        this->project_config.set_key_value("filament_minimum_paint_depth",
+            new ConfigOptionFloats(std::vector<double>(this->filament_presets.size(), -1.)));
         this->project_config.apply_only(config, is_published ? s_project_options_published : s_project_options);
         // Older projects inherit one-element mixed defaults, regardless of their filament count.
         if (!is_published)
             resize_mixed_filament_metadata(this->project_config, num_filaments, num_filaments);
+        if (auto *opt = this->project_config.option<ConfigOptionFloats>("filament_minimum_paint_depth"))
+            opt->values.resize(this->filament_presets.size(), -1.);
 
         break;
     }

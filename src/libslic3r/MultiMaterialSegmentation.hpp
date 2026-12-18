@@ -54,6 +54,8 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(const PrintObject 
                                                               float                                                            segmentation_max_width,
                                                               float                                                            segmentation_interlocking_depth,
                                                               bool                                                             segmentation_interlocking_beam,
+                                                              const std::vector<double>                                       &minimum_paint_depth, // by color, empty = none
+                                                              float                                                            minimum_paint_depth_bias,
                                                               IncludeTopAndBottomLayers                                        include_top_and_bottom_layers,
                                                               const std::function<void()>                                     &throw_on_cancel_callback);
 
@@ -62,6 +64,10 @@ std::vector<std::vector<ExPolygons>> multi_material_segmentation_by_painting(con
 
 // Returns fuzzy skin segmentation based on painting in fuzzy skin segmentation gizmo
 std::vector<std::vector<ExPolygons>> fuzzy_skin_segmentation_by_painting(const PrintObject &print_object, const std::function<void()> &throw_on_cancel_callback);
+
+// Whether the outer surface of a model part counts as painted with the part's filament (paint_depth_part_surface,
+// from the part's config, else its object's, else the print's default).
+bool volume_surface_counts_as_paint(const ModelVolume &volume, const PrintRegionConfig &default_region_config);
 
 // Effective outer-wall line width for a region, resolved against its own nozzle with PrintRegion::flow's fallback.
 double resolve_outer_wall_line_width(const PrintRegionConfig &region_config, const PrintObjectConfig &object_config, const PrintConfig &print_config);

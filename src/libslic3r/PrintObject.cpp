@@ -1453,6 +1453,13 @@ SupportLayerPtrs::iterator PrintObject::insert_support_layer(SupportLayerPtrs::i
 
 // Called by Print::apply().
 // This method only accepts PrintObjectConfig and PrintRegionConfig option keys.
+bool PrintObject::is_mm_painted() const
+{
+    return this->model_object()->is_mm_painted() ||
+           std::any_of(this->model_object()->volumes.begin(), this->model_object()->volumes.end(),
+                       [this](const ModelVolume *mv) { return volume_surface_counts_as_paint(*mv, m_print->default_region_config()); });
+}
+
 bool PrintObject::invalidate_state_by_config_options(
     const ConfigOptionResolver &old_config, const ConfigOptionResolver &new_config, const std::vector<t_config_option_key> &opt_keys)
 {
@@ -1538,6 +1545,10 @@ bool PrintObject::invalidate_state_by_config_options(
                opt_key == "layer_height"
             || opt_key == "mmu_segmented_region_max_width"
             || opt_key == "mmu_segmented_region_interlocking_depth"
+            || opt_key == "minimum_paint_depth"
+            || opt_key == "minimum_paint_depth_bias"
+            || opt_key == "paint_depth_part_surface"
+            || opt_key == "paint_keep_within_part"
             || opt_key == "raft_layers"
             || opt_key == "raft_contact_distance"
             || opt_key == "slice_closing_radius"

@@ -2148,12 +2148,17 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             print_object_regions->ref_cnt_inc();
         }
         std::vector<unsigned int> painting_extruders;
+        const auto surface_counts_as_paint = [this](const ModelVolume *v) { return volume_surface_counts_as_paint(*v, m_default_region_config); };
         if (const auto &volumes = print_object.model_object()->volumes;
             num_extruders > 1 &&
-            std::find_if(volumes.begin(), volumes.end(), [](const ModelVolume *v) { return ! v->mmu_segmentation_facets.empty(); }) != volumes.end()) {
+            std::find_if(volumes.begin(), volumes.end(), [&surface_counts_as_paint](const ModelVolume *v) {
+                return ! v->mmu_segmentation_facets.empty() || surface_counts_as_paint(v); }) != volumes.end()) {
 
             std::array<bool, static_cast<size_t>(EnforcerBlockerType::ExtruderMax) + 1> used_facet_states{};
             for (const ModelVolume *volume : volumes) {
+                // A part whose surface counts as painted paints with its own filament.
+                if (surface_counts_as_paint(volume) && volume->extruder_id() > 0 && size_t(volume->extruder_id()) < used_facet_states.size())
+                    used_facet_states[volume->extruder_id()] = true;
                 const std::vector<bool> &volume_used_facet_states = volume->mmu_segmentation_facets.get_data().used_states;
 
                 // Paint data saved before the painted state range was extended deserializes a
@@ -2196,6 +2201,22 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 // were generated and regenerate on any difference (slot toggled, per-part moved
                 // between slots, eligibility changed via components / gradient / is_mixed).
                 if (print_object_regions->last_slot_per_part_enabled != slot_per_part_enabled) {
+                    invalidate();
+                    model_object_status.print_object_regions_status = ModelObjectStatus::PrintObjectRegionsStatus::PartiallyValid;
+                    print_regions_reshuffled = true;
+                }
+                // A part whose surface counts as painted (paint_depth_part_surface) paints with its filament without
+                // any change to the paint data, so the painting extruders can change with a config change only.
+                // Painted regions exist for every painting extruder, so regenerate them when that set changed.
+                else if (std::vector<unsigned int> region_extruders = [&print_object_regions]() {
+                             std::vector<unsigned int> out;
+                             if (!print_object_regions->layer_ranges.empty())
+                                 for (const PrintObjectRegions::PaintedRegion &painted : print_object_regions->layer_ranges.front().painted_regions)
+                                     out.emplace_back(painted.extruder_id);
+                             sort_remove_duplicates(out);
+                             return out;
+                         }();
+                         region_extruders != painting_extruders) {
                     invalidate();
                     model_object_status.print_object_regions_status = ModelObjectStatus::PrintObjectRegionsStatus::PartiallyValid;
                     print_regions_reshuffled = true;

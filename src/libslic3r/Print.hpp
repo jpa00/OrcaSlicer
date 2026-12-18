@@ -510,7 +510,8 @@ public:
     bool                        has_raft()              const { return has_raft(m_config); }
     bool                        has_support_material()  const { return has_support_material(m_config); }
     // Checks if the model object is painted using the multi-material painting gizmo.
-    bool                        is_mm_painted()         const { return this->model_object()->is_mm_painted(); }
+    // Color painted, or with a part whose surface counts as painted (paint_depth_part_surface).
+    bool                        is_mm_painted()         const;
     // Checks if the model object is painted using the fuzzy skin painting gizmo.
     bool                        is_fuzzy_skin_painted() const { return this->model_object()->is_fuzzy_skin_painted(); }
 
@@ -1692,6 +1693,10 @@ Polygons compacted_wipe_tower_rings(const CompactedTowerZone &zone, bool any_bod
 // being unusable on screen, where drawn flat it hides under the object and drawn at the height limit
 // it ends up buried inside the mesh.
 Polygon compacted_wipe_tower_offender_outline(const Polygon &inst_hull, double body_clearance);
+
+// Thinnest outer shell of a region, given the smallest layer height of its object: the walls in X/Y,
+// the top and the bottom shell in Z. A minimum_paint_depth beyond it reaches into the infill or the opposite walls.
+double min_outer_shell_thickness(const PrintRegionConfig &region_config, const PrintObjectConfig &object_config, const PrintConfig &print_config, double min_layer_height);
 
 } /* slic3r_Print_hpp_ */
 

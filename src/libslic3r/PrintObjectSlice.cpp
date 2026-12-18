@@ -14,6 +14,7 @@
 #include <tbb/parallel_for.h>
 #include <vector>
 #include <utility>
+#include <map>
 
 #include "BoundingBox.hpp"
 #include "ClipperUtils.hpp"
@@ -1073,9 +1074,46 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
     // Returns MM segmentation based on painting in MM segmentation gizmo
     std::vector<std::vector<ExPolygons>> segmentation = multi_material_segmentation_by_painting(print_object, throw_on_cancel);
     assert(segmentation.size() == print_object.layer_count());
+
+    // paint_keep_within_part: a painted filament may only take area from the regions of parts that carry it, painted
+    // or as the filament of a part whose surface counts as painted. The filament of a part whose surface counts as
+    // painted crosses into other parts. Regions are shared by parts with identical configs, so such parts count as one.
+    const bool                   keep_within_part = print_object.config().paint_keep_within_part.value;
+    const PrintRegionConfig     &default_region_config = print_object.print()->default_region_config();
+    const auto                  &all_layer_ranges = print_object.shared_regions()->layer_ranges;
+    std::vector<bool>            crosses_parts(size_t(EnforcerBlockerType::ExtruderMax) + 1, false);
+    std::vector<std::map<const PrintRegion *, std::vector<bool>>> carried_by_region(all_layer_ranges.size());
+    if (keep_within_part)
+        for (size_t range_idx = 0; range_idx < all_layer_ranges.size(); ++range_idx) {
+            const PrintObjectRegions::LayerRangeRegions &layer_range = all_layer_ranges[range_idx];
+            for (const PrintObjectRegions::VolumeRegion &volume_region : layer_range.volume_regions) {
+                if (volume_region.region == nullptr)
+                    continue;
+                // A modifier's region belongs to the part it modifies.
+                const ModelVolume *part   = volume_region.model_volume;
+                int                parent = volume_region.parent;
+                while (part != nullptr && !part->is_model_part() && parent >= 0) {
+                    part   = layer_range.volume_regions[parent].model_volume;
+                    parent = layer_range.volume_regions[parent].parent;
+                }
+                if (part == nullptr || !part->is_model_part())
+                    continue;
+                std::vector<bool> &carried = carried_by_region[range_idx][volume_region.region];
+                carried.resize(crosses_parts.size(), false);
+                const std::vector<bool> &used = part->mmu_segmentation_facets.get_data().used_states;
+                for (size_t state = 1; state < std::min(used.size(), carried.size()); ++state)
+                    carried[state] = carried[state] || used[state];
+                if (volume_surface_counts_as_paint(*part, default_region_config) && part->extruder_id() > 0 &&
+                    size_t(part->extruder_id()) < carried.size()) {
+                    carried[part->extruder_id()]       = true;
+                    crosses_parts[part->extruder_id()] = true;
+                }
+            }
+        }
+
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, segmentation.size(), std::max(segmentation.size() / 128, size_t(1))),
-        [&print_object, &segmentation, throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+        [&print_object, &segmentation, throw_on_cancel, keep_within_part, &crosses_parts, &carried_by_region](const tbb::blocked_range<size_t> &range) {
             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
             double       z              = print_object.get_layer(int(range.begin()))->slice_z;
             auto         it_layer_range = layer_range_first(layer_ranges, z);
@@ -1099,6 +1137,14 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                 Layer &layer = *print_object.get_layer(int(layer_id));
                 it_layer_range = layer_range_next(layer_ranges, it_layer_range, layer.slice_z);
                 const PrintObjectRegions::LayerRangeRegions &layer_range = *it_layer_range;
+                const auto &carried = carried_by_region[it_layer_range - layer_ranges.begin()];
+                // Whether the painted filament (1-based) may take area from a region (see paint_keep_within_part).
+                auto may_take = [keep_within_part, &crosses_parts, &carried](int extruder_id, const PrintRegion &region) {
+                    if (!keep_within_part || (size_t(extruder_id) < crosses_parts.size() && crosses_parts[extruder_id]))
+                        return true;
+                    auto it = carried.find(&region);
+                    return it != carried.end() && size_t(extruder_id) < it->second.size() && it->second[extruder_id];
+                };
                 // Gather per extruder expolygons.
                 by_extruder.assign(num_extruders, ByExtruder());
                 by_region.assign(layer.region_count(), ByRegion());
@@ -1146,7 +1192,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                     int               self_extruder_id         = -1; // 1-based extruder ID
                     for (int extruder_id = 1; extruder_id <= int(by_extruder.size()); ++extruder_id) {
                         const ByExtruder &segmented = by_extruder[extruder_id - 1];
-                        if (!segmented.bbox.defined || !parent_layer_region_bbox.overlap(segmented.bbox))
+                        if (!segmented.bbox.defined || !parent_layer_region_bbox.overlap(segmented.bbox) || !may_take(extruder_id, parent_print_region))
                             continue;
 
                         // Find the first target region iterator.
@@ -1154,8 +1200,14 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                             return int(painted_region.extruder_id) >= extruder_id;
                         });
 
-                        assert(it_target_region != layer_range.painted_regions.end());
-                        assert(layer_range.volume_regions[it_target_region->parent].region == &parent_print_region && int(it_target_region->extruder_id) == extruder_id);
+                        // Every painting extruder has a painted region for every parent region. Should the regions ever be
+                        // out of date with the segmentation, skip the area rather than follow an invalid region.
+                        if (it_target_region == layer_range.painted_regions.cend() || int(it_target_region->extruder_id) != extruder_id ||
+                            layer_range.volume_regions[it_target_region->parent].region != &parent_print_region) {
+                            BOOST_LOG_TRIVIAL(error) << "MM segmentation: no painted region for extruder " << extruder_id << " in object "
+                                                     << print_object.model_object()->name << ", layer " << layer_id;
+                            continue;
+                        }
 
                         // Update the beginning PaintedRegion iterator for the next iteration.
                         it_painted_region_begin = it_target_region;
@@ -1184,7 +1236,9 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                         // Trim slices of this LayerRegion with all the MM regions.
                         Polygons mine = to_polygons(parent_layer_region.slices.surfaces);
                         for (auto &segmented : by_extruder) {
-                            if (&segmented - by_extruder.data() + 1 != self_extruder_id && segmented.bbox.defined && parent_layer_region_bbox.overlap(segmented.bbox)) {
+                            const int extruder_id = int(&segmented - by_extruder.data()) + 1;
+                            if (extruder_id != self_extruder_id && segmented.bbox.defined && parent_layer_region_bbox.overlap(segmented.bbox) &&
+                                may_take(extruder_id, parent_print_region)) {
                                 mine = diff(mine, segmented.expolygons);
                                 if (mine.empty())
                                     break;

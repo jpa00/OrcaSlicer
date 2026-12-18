@@ -1556,6 +1556,9 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->set_default_value(new ConfigOptionFloat(0.));
 
+    // Alias: upstream OrcaSlicer's simpler paint depth, kept under its upstream name so that profiles (the BBL base
+    // process sets it) and projects behave as upstream. It is the baseline when minimum_paint_depth is 0; where
+    // minimum_paint_depth is set, that decides the paint within its depth. See docs/HLSD/minimum-paint-depth.md.
     def = this->add("bottom_color_penetration_layers", coInt);
     def->label = L("Bottom paint penetration layers");
     def->category = L("Strength");
@@ -3105,6 +3108,16 @@ void PrintConfigDef::init_fff_params()
     def->max     = 500;
     def->mode    = comDevelop;
     def->set_default_value(new ConfigOptionInts{0});
+
+    // A project setting (like filament_map), never part of a filament preset: an override that lives in a user
+    // preset on the machine or in the cloud would silently change every later project.
+    def = this->add("filament_minimum_paint_depth", coFloats);
+    def->label = L("Minimum paint depth for this filament");
+    def->tooltip = L("Overrides \"Minimum paint depth\" for the areas painted with this filament, in this project only. "
+                     "A negative value means no override.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats{ -1. });
 
     def = this->add("filament_map", coInts);
     def->label = L("Filament map to extruder");
@@ -5125,6 +5138,54 @@ void PrintConfigDef::init_fff_params()
     def->category = L("Advanced");
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("minimum_paint_depth", coFloat);
+    def->label    = L("Minimum paint depth");
+    def->tooltip  = L("Painted multi-material areas reach at least this far into the object, measured along the "
+                    "surface: inwards from painted walls, slopes, tops and bottoms. Within this depth, every point "
+                    "takes the filament of its nearest surface; unpainted surfaces keep the object's filament to the "
+                    "same depth, and \"Paint depth bias\" decides where the two are close. The project can override "
+                    "it per filament from the filament's menu. Beyond it, paint only reaches as far as "
+                    "\"mmu_segmented_region_max_width\" and the top and bottom paint penetration layers allow. "
+                    "Slicing painted objects becomes considerably slower, more so with larger depths and thinner layers. "
+                    "Zero disables this feature.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min      = 0;
+    def->category = L("Advanced");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("paint_keep_within_part", coBool);
+    def->label    = L("Keep paint within its part");
+    def->tooltip  = L("Areas painted with the color painting tool only extend into parts that are painted with the same "
+                    "filament: inwards from a painted surface, other parts of the object keep their own filament. The "
+                    "filament of a part whose surface counts as painted still extends into other parts. Parts with "
+                    "identical settings count as one part.");
+    def->category = L("Advanced");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def           = this->add("paint_depth_part_surface", coBool);
+    def->label    = L("Surface counts as painted");
+    def->tooltip  = L("The outer surface of this part counts as painted with the part's filament, as if painted with "
+                    "the color painting tool. With \"Minimum paint depth\", the part's filament then reaches at least "
+                    "that depth into the object, into other parts below it as well, and the part is printed also where "
+                    "it is thinner than a layer or a line. For thin surface layers such as water on a terrain.");
+    def->category = L("Advanced");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def           = this->add("minimum_paint_depth_bias", coFloat);
+    def->label    = L("Paint depth bias");
+    def->tooltip  = L("How \"Minimum paint depth\" divides the object between painted and unpainted surfaces that are "
+                    "close to each other. 1 is no bias: the nearer surface wins. Values from 1 to 1.5 give more weight "
+                    "to the paint, which then reaches further under unpainted surfaces next to it and gives sharper, more "
+                    "opaque painted edges. Values from 0.5 to 1 give more weight to the object's own filament.");
+    def->min      = 0.5;
+    def->max      = 1.5;
+    def->category = L("Advanced");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.));
 
     def           = this->add("interlocking_beam", coBool);
     def->label    = L("Use beam interlocking");
@@ -8186,6 +8247,9 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->set_default_value(new ConfigOptionFloat(0.6));
 
+    // Alias: upstream OrcaSlicer's simpler paint depth, kept under its upstream name so that profiles (the BBL base
+    // process sets it) and projects behave as upstream. It is the baseline when minimum_paint_depth is 0; where
+    // minimum_paint_depth is set, that decides the paint within its depth. See docs/HLSD/minimum-paint-depth.md.
     def = this->add("top_color_penetration_layers", coInt);
     def->label = L("Top paint penetration layers");
     def->category = L("Strength");

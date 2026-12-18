@@ -495,6 +495,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             // In Spiral Vase mode, holes are closed and only the largest area contour is kept at each layer.
             // Therefore toggling the Spiral Vase on / off requires complete reslicing.
             || opt_key == "spiral_mode"
+            || opt_key == "filament_minimum_paint_depth"
             // Build plate tilt changes slicing plane orientation.
             || opt_key == "build_plate_tilt_x"
             || opt_key == "build_plate_tilt_y"
@@ -2084,6 +2085,25 @@ bool Print::append_painted_everywhere_extruders(const PrintObjectConfig &config,
     return true;
 }
 
+double min_outer_shell_thickness(const PrintRegionConfig &region_config, const PrintObjectConfig &object_config, const PrintConfig &print_config, double min_layer_height)
+{
+    double wall = 0.;
+    if (const int wall_loops = region_config.wall_loops.value; wall_loops > 0) {
+        // Same fallbacks as resolve_outer_wall_line_width(): 0 means line_width, and a line_width of 0 means auto.
+        const double               nozzle_diameter = print_config.nozzle_diameter.get_at(region_config.inner_wall_filament_id - 1);
+        ConfigOptionFloatOrPercent inner_width     = region_config.inner_wall_line_width;
+        if (inner_width.value == 0)
+            inner_width = object_config.line_width;
+        const double inner_wall_line_width = !inner_width.percent && inner_width.value <= 0. ? Flow::auto_extrusion_width(frPerimeter, float(nozzle_diameter)) :
+                                                                                               inner_width.get_abs_value(nozzle_diameter);
+        wall = resolve_outer_wall_line_width(region_config, object_config, print_config) + (wall_loops - 1) * inner_wall_line_width;
+    }
+    // top_shell_thickness only adds layers to a non-zero top_shell_layers, see PrintObject::discover_vertical_shells().
+    auto shell = [min_layer_height](int layers, double thickness) { return layers > 0 ? std::max(layers * min_layer_height, thickness) : 0.; };
+    return std::min({wall, shell(region_config.top_shell_layers.value, region_config.top_shell_thickness.value),
+                     shell(region_config.bottom_shell_layers.value, region_config.bottom_shell_thickness.value)});
+}
+
 StringObjectException Print::validate(std::vector<StringObjectException> *warnings, Polygons* collison_polygons, std::vector<std::pair<Polygon, float>>* height_polygons) const
 {
     auto add_warning = [warnings](StringObjectException w) {
@@ -2504,6 +2524,34 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                 last_layer_below_max = layers.size() >= 2 &&
                     raft_z + 0.5 * (layers[layers.size() - 2] + layers.back()) <= this->config().printable_height + EPSILON;
                 have_height          = true;
+                // The deepest paint of the object: its own minimum_paint_depth, or the project's override of a filament it is painted with.
+                double paint_depth = 0.;
+                for (const ModelVolume *mv : print_object.model_object()->volumes)
+                    if (const bool surface_painted = volume_surface_counts_as_paint(*mv, m_default_region_config);
+                        mv->is_model_part() && (mv->is_mm_painted() || surface_painted)) {
+                        paint_depth                   = std::max(paint_depth, print_object.config().minimum_paint_depth.value);
+                        std::vector<bool>        used = mv->mmu_segmentation_facets.get_data().used_states;
+                        if (surface_painted && mv->extruder_id() > 0) {
+                            used.resize(std::max(used.size(), size_t(mv->extruder_id()) + 1), false);
+                            used[mv->extruder_id()] = true;
+                        }
+                        const auto &overrides         = m_config.filament_minimum_paint_depth.values;
+                        for (size_t state = 1; state < used.size(); ++state)
+                            if (used[state] && state - 1 < overrides.size() && overrides[state - 1] >= 0.)
+                                paint_depth = std::max(paint_depth, overrides[state - 1]);
+                    }
+                if (paint_depth > 0.) {
+                    // layers holds the bottom and top Z of every layer.
+                    double min_layer_height = std::numeric_limits<double>::max();
+                    for (size_t i = 0; i + 1 < layers.size(); i += 2)
+                        min_layer_height = std::min(min_layer_height, layers[i + 1] - layers[i]);
+                    double min_shell = std::numeric_limits<double>::max();
+                    for (size_t region_idx = 0; region_idx < print_object.num_printing_regions(); ++region_idx)
+                        min_shell = std::min(min_shell, min_outer_shell_thickness(print_object.printing_region(region_idx).config(), print_object.config(), m_config, min_layer_height));
+                    if (paint_depth > min_shell + EPSILON)
+                        warn(L("Requested paint depth exceeds outer shell thickness. Paint will project into infill or opposite perimeters."),
+                             "minimum_paint_depth", &print_object);
+                }
             }
         }
 
