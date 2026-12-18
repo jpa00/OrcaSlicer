@@ -1457,7 +1457,8 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                 for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx)
                     if (!candidates[color_idx].empty())
                         mine[color_idx] = intersection_ex(contested, candidates[color_idx]);
-                auto take = [&](size_t color_idx, ExPolygons &&area) {
+                // By value: area may be moved out of mine, which this subtracts it from.
+                auto take = [&](size_t color_idx, ExPolygons area) {
                     for (ExPolygons &other : mine)
                         if (!other.empty())
                             other = diff_ex(other, area);
