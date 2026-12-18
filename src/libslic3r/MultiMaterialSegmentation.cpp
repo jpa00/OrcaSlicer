@@ -1407,7 +1407,9 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
             // the sources that reach this layer, where they are.
             auto reach_of = [&](size_t color_idx, double radius, bool from_interface, const BoundingBox &box, bool footprint = false) {
                 Polygons reach;
-                auto     reach_at = [radius](double dz) { return radius * radius - dz * dz; };
+                // Reaches shorter than EPSILON are dropped: they add nothing, and Clipper2 returns the input unchanged for an
+                // offset below half a unit, which turns an open contour run into the area it encloses.
+                auto     reach_at = [radius](double dz) { const double r2 = radius * radius - dz * dz; return r2 > EPSILON * EPSILON ? r2 : 0.; };
                 for (size_t src_idx = lo; src_idx <= hi; ++src_idx) {
                     const PaintDepthSurfaces &src = surfaces[src_idx];
                     // Sources too far from what is left to claim cannot reach it.
@@ -1419,15 +1421,15 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                     const std::vector<Polygons>  &bottoms   = from_interface ? src.interface_bottoms : src.bottoms;
                     if (has_color(runs, color_idx))
                         if (double r2 = reach_at(src_layer.slice_z - z); r2 > 0.)
-                            append(reach, offset(runs[color_idx], footprint ? float(10 * SCALED_EPSILON) : scaled<float>(std::sqrt(r2)), ClipperLib::jtRound, arc_tolerance,
-                                                 ClipperLib::etOpenRound));
+                            append(reach, offset(runs[color_idx], footprint ? float(10 * SCALED_EPSILON) : scaled<float>(std::sqrt(r2)), jtRound, arc_tolerance,
+                                                 etOpenRound));
                     for (const auto &[areas, area_z] : { std::make_pair(&tops, src_layer.print_z), std::make_pair(&bottoms, src_layer.bottom_z()) })
                         if (has_color(*areas, color_idx))
                             if (double r2 = reach_at(area_z - z); r2 > 0.) {
                                 if (footprint)
                                     append(reach, (*areas)[color_idx]);
                                 else
-                                    append(reach, offset((*areas)[color_idx], scaled<float>(std::sqrt(r2)), ClipperLib::jtRound, arc_tolerance));
+                                    append(reach, offset((*areas)[color_idx], scaled<float>(std::sqrt(r2)), jtRound, arc_tolerance));
                             }
                 }
                 return reach;
@@ -1483,7 +1485,7 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                             left = true;
                             ExPolygons area = tie_step == 0 ? intersection_ex(mine[color_idx], near_seeds[color_idx]) :
                                                               intersection_ex(mine[color_idx], offset(near_seeds[color_idx], scaled<float>(tie_step * tie_resolution),
-                                                                                                      ClipperLib::jtRound, arc_tolerance));
+                                                                                                      jtRound, arc_tolerance));
                             if (!area.empty())
                                 take(color_idx, std::move(area));
                         }
