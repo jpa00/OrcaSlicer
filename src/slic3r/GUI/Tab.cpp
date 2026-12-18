@@ -3446,6 +3446,10 @@ void TabPrint::build()
         optgroup->append_single_option_line("interface_shells", "multimaterial_settings_advanced#interface-shells");
         optgroup->append_single_option_line("mmu_segmented_region_max_width", "multimaterial_settings_advanced#maximum-width-of-segmented-region");
         optgroup->append_single_option_line("mmu_segmented_region_interlocking_depth", "multimaterial_settings_advanced#interlocking-depth-of-segmented-region");
+        optgroup->append_single_option_line("minimum_paint_depth", "multimaterial_settings_advanced#minimum-paint-depth");
+        optgroup->append_single_option_line("minimum_paint_depth_bias", "multimaterial_settings_advanced#paint-depth-bias");
+        optgroup->append_single_option_line("paint_depth_part_surface", "multimaterial_settings_advanced#surface-counts-as-painted");
+        optgroup->append_single_option_line("paint_keep_within_part", "multimaterial_settings_advanced#keep-paint-within-its-part");
         optgroup->append_single_option_line("interlocking_beam_width", "multimaterial_settings_advanced#interlocking-beam-width");
         optgroup->append_single_option_line("interlocking_orientation", "multimaterial_settings_advanced#interlocking-direction");
         optgroup->append_single_option_line("interlocking_beam_layer_count", "multimaterial_settings_advanced#interlocking-beam-layers");

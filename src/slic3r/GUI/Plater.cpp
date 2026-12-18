@@ -128,6 +128,7 @@
 #include <wx/settings.h>
 #include <wx/scrolwin.h>
 #include <wx/notebook.h>
+#include <wx/textdlg.h>
 #include <wx/sizer.h>
 #include <wx/spinctrl.h>
 #include <wx/stattext.h>
@@ -5382,6 +5383,39 @@ void Sidebar::delete_mixed_filament_at(size_t panel_idx)
     delete_filament(cfg_idx, -1);
 }
 
+void Sidebar::edit_filament_paint_depth(int filament_idx)
+{
+    if (filament_idx == kSidebarContextMenuFilamentId)
+        filament_idx = p->m_menu_filament_id;
+    auto &project_config = wxGetApp().preset_bundle->project_config;
+    auto *overrides      = project_config.option<ConfigOptionFloats>("filament_minimum_paint_depth", true);
+    const size_t num_filaments = wxGetApp().preset_bundle->filament_presets.size();
+    if (filament_idx < 0 || size_t(filament_idx) >= num_filaments)
+        return;
+    overrides->values.resize(num_filaments, -1.);
+
+    double &value = overrides->values[filament_idx];
+    const wxString current = value >= 0. ? wxString::FromDouble(value) : wxString();
+    const wxString message = wxString::Format(_L("Minimum paint depth for filament %d, in mm, in this project only. "
+                                                 "It overrides the object's \"Minimum paint depth\" for the areas painted with this filament. "
+                                                 "Leave empty for no override."), filament_idx + 1);
+    wxTextEntryDialog dlg(this, message, _L("Minimum paint depth for this filament"), current);
+    if (dlg.ShowModal() != wxID_OK)
+        return;
+    const wxString text = dlg.GetValue().Trim().Trim(false);
+    double         new_value = -1.;
+    if (!text.empty() && (!text.ToCDouble(&new_value) || new_value < 0.)) {
+        MessageDialog(this, _L("Enter a length of 0 mm or more, or leave the field empty."), _L("Minimum paint depth for this filament"),
+                      wxOK | wxICON_WARNING).ShowModal();
+        return;
+    }
+    if (new_value == value)
+        return;
+    value = new_value;
+    wxGetApp().plater()->set_plater_dirty(true);
+    wxPostEvent(this, SimpleEvent(EVT_SCHEDULE_BACKGROUND_PROCESS, this));
+}
+
 void Sidebar::decompose_filament_color(int filament_idx)
 {
     if (filament_idx == kSidebarContextMenuFilamentId)
@@ -5983,6 +6017,11 @@ void Sidebar::add_custom_filament(wxColour new_col, const std::string& preset_na
                 if (opt->values.size() > total)
                     std::rotate(opt->values.begin() + insert_pos, opt->values.begin() + total, opt->values.end());
         };
+        auto rotate_floats = [&](const char* key) {
+            if (auto* opt = project_config.option<ConfigOptionFloats>(key))
+                if (opt->values.size() > total)
+                    std::rotate(opt->values.begin() + insert_pos, opt->values.begin() + total, opt->values.end());
+        };
 
         rotate_strings("filament_colour");
         rotate_strings("filament_multi_colour");
@@ -5997,6 +6036,7 @@ void Sidebar::add_custom_filament(wxColour new_col, const std::string& preset_na
         rotate_strings("filament_mixed_gradient_range");
         rotate_strings("filament_mixed_gradient_curve");
         rotate_bools("filament_mixed_gradient_per_part");
+        rotate_floats("filament_minimum_paint_depth");
 
         if (ams_mc.size() > total)
             std::rotate(ams_mc.begin() + insert_pos, ams_mc.begin() + total, ams_mc.end());
@@ -10860,6 +10900,9 @@ void Plater::priv::reset(bool apply_presets_change, bool reload_presets)
     m_pending_published_keys.clear();
     m_pending_material_keys.clear();
     m_pending_published_legacy_process = false;
+    // Paint depth overrides belong to the project they were set in.
+    if (auto *opt = wxGetApp().preset_bundle->project_config.option<ConfigOptionFloats>("filament_minimum_paint_depth"))
+        std::fill(opt->values.begin(), opt->values.end(), -1.);
 
     set_project_filename("");
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << __LINE__ << " call set_project_filename: empty";

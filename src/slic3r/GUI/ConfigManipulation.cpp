@@ -1341,6 +1341,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool use_beam_interlocking = config->opt_bool("interlocking_beam");
     const wxString beam_interlocking_reason = _L("Enable beam interlocking to use this setting.");
     toggle_line("mmu_segmented_region_interlocking_depth", !use_beam_interlocking, -1, _L("Disable beam interlocking to edit segmented region interlocking depth."));
+    toggle_field("minimum_paint_depth_bias", config->opt_float("minimum_paint_depth") > 0.);
     toggle_line("interlocking_beam_width", use_beam_interlocking, -1, beam_interlocking_reason);
     toggle_line("interlocking_orientation", use_beam_interlocking, -1, beam_interlocking_reason);
     toggle_line("interlocking_beam_layer_count", use_beam_interlocking, -1, beam_interlocking_reason);

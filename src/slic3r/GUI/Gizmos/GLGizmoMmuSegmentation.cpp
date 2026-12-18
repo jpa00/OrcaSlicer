@@ -470,6 +470,19 @@ void GLGizmoMmuSegmentation::on_render_input_window(float x, float y, float bott
 
         if (extruder_idx < int(GLGizmoMmuSegmentation::EXTRUDERS_LIMIT) && ImGui::IsItemHovered()) m_imgui->tooltip(wxString::Format(_L("Shortcut Key %d"), extruder_idx + 1), max_tooltip_width);
     }
+    // The project's per-filament minimum_paint_depth overrides: they apply per filament (color), not per painted area,
+    // and are set from the filament's menu in the sidebar.
+    if (const auto *overrides = wxGetApp().preset_bundle->project_config.option<ConfigOptionFloats>("filament_minimum_paint_depth")) {
+        bool header = false;
+        for (size_t extruder_idx = 0; extruder_idx < n_extruder_colors && extruder_idx < overrides->values.size(); ++extruder_idx)
+            if (overrides->values[extruder_idx] >= 0.) {
+                if (!header) {
+                    m_imgui->text(_L("Minimum paint depth overrides (this project, per filament):"));
+                    header = true;
+                }
+                m_imgui->text(wxString::Format(_L("Filament %d: %.2f mm"), int(extruder_idx) + 1, overrides->values[extruder_idx]));
+            }
+    }
     // ORCA: Remap filaments section (Border only, Title in border). 
     // Styled as a panel for visual grouping.
     if (ImGui::TreeNodeEx(m_desc.at("perform_remap").c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding)){

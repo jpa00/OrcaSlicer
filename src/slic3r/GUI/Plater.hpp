@@ -311,6 +311,8 @@ public:
     // one slot per colour in its palette, so clearing them one at a time is tedious.
     void remove_all_mixed_filaments();
     void decompose_filament_color(int filament_idx);
+    // Sets or clears the project's minimum_paint_depth override for one filament.
+    void edit_filament_paint_depth(int filament_idx);
     void recalc_filament_scroll_sizes();
     void update_mixed_filament_list();
     bool has_broken_mixed_filament() const;

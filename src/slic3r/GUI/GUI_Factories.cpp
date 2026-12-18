@@ -124,6 +124,9 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
                     {"support_object_first_layer_gap","",35}
                     }},
     { L("Speed"), {{"support_speed", "",12}, {"support_interface_speed", "",13}
+                  }},
+    { L("Advanced"), {{"minimum_paint_depth", "",1}, {"minimum_paint_depth_bias", "",2}, {"paint_depth_part_surface", "",3},
+                      {"paint_keep_within_part", "",4}
                   }}
 };
 
@@ -141,6 +144,8 @@ std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATE
        {"zaa_minimize_perimeter_height", "", 2},
        {"zaa_dont_alternate_fill_direction", "", 3},
        {"zaa_min_z", "", 4}}},
+     {L("Advanced"),
+      {{"paint_depth_part_surface", "", 1}}},
      {L("Strength"),
       {{"wall_loops", "", 1},
        {"top_shell_layers", L("Top solid layers"), 1},
@@ -1956,6 +1961,11 @@ void MenuFactory::create_filament_action_menu(bool init, int active_filament_men
         menu, wxID_ANY, _L("Decompose Color"), "", [](wxCommandEvent&) {
             plater()->sidebar().decompose_filament_color(kSidebarContextMenuFilamentId); }, "", nullptr,
         []() { return plater()->sidebar().combos_filament().size() >= 2; }, m_parent);
+
+    append_menu_item(
+        menu, wxID_ANY, _L("Minimum paint depth for this project") + dots, _L("Override the minimum paint depth of this filament in this project"),
+        [](wxCommandEvent&) { plater()->sidebar().edit_filament_paint_depth(kSidebarContextMenuFilamentId); }, "", nullptr,
+        []() { return true; }, m_parent);
 
     menu->AppendSeparator(); // ORCA use seperator for reducing accidental clicks to delete
 
