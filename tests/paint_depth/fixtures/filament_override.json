@@ -1,0 +1,100 @@
+{
+ "name": "filament_override",
+ "filaments": 3,
+ "minimum_paint_depth": 2.0,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 3,
+  "top_shell_layers": 4,
+  "bottom_shell_layers": 4,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  24.0,
+  20.0,
+  12.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   6.0
+  ],
+  "source_offset": [
+   12.0,
+   10.0,
+   6.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 2226,
+  "3": 2226
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "xy",
+   "filament": 2,
+   "origin": [
+    7,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 2.0,
+   "note": "object depth 2 mm"
+  },
+  {
+   "type": "xy",
+   "filament": 3,
+   "origin": [
+    17,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 0.5,
+   "note": "filament override 0.5 mm"
+  },
+  {
+   "type": "normal",
+   "filament": 3,
+   "origin": [
+    17,
+    0,
+    6
+   ],
+   "dir": [
+    0,
+    1,
+    0
+   ],
+   "note": "override is also the most",
+   "check_max": true,
+   "expect": 0.5
+  }
+ ]
+}

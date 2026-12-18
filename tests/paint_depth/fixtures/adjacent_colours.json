@@ -1,0 +1,130 @@
+{
+ "name": "adjacent_colours",
+ "filaments": 3,
+ "minimum_paint_depth": 2.0,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 3,
+  "top_shell_layers": 4,
+  "bottom_shell_layers": 4,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  24.0,
+  20.0,
+  12.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   6.0
+  ],
+  "source_offset": [
+   12.0,
+   10.0,
+   6.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 5418,
+  "3": 2226
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "xy",
+   "filament": 2,
+   "origin": [
+    7,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 2.0,
+   "note": "left patch"
+  },
+  {
+   "type": "xy",
+   "filament": 3,
+   "origin": [
+    17,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 2.0,
+   "note": "right patch"
+  },
+  {
+   "type": "xy",
+   "filament": 2,
+   "origin": [
+    11.5,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 2.0,
+   "note": "0.5 mm left of the colour boundary"
+  },
+  {
+   "type": "xy",
+   "filament": 3,
+   "origin": [
+    12.5,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 2.0,
+   "note": "0.5 mm right of the colour boundary"
+  },
+  {
+   "type": "z_top",
+   "filament": 2,
+   "xy": [
+    12,
+    10
+   ],
+   "surface_z": 12,
+   "expect": 2.0,
+   "note": "top patch"
+  }
+ ]
+}

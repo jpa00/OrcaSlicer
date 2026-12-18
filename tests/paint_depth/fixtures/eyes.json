@@ -1,0 +1,167 @@
+{
+ "name": "eyes",
+ "filaments": 3,
+ "minimum_paint_depth": 0.8,
+ "settings": {
+  "layer_height": 0.08,
+  "wall_loops": 2,
+  "top_shell_layers": 5,
+  "bottom_shell_layers": 4,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  30.0,
+  30.0,
+  15.0
+ ],
+ "to_plate": {
+  "matrix": [
+   -0.83687687,
+   -0.547391181,
+   0.0,
+   0.547391181,
+   -0.83687687,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   7.5
+  ],
+  "source_offset": [
+   15.0,
+   15.0,
+   7.5
+  ]
+ },
+ "painted_triangles": {
+  "2": 1248,
+  "3": 174
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "normal",
+   "filament": 3,
+   "origin": [
+    22.5,
+    15.0,
+    12.990381056766578
+   ],
+   "dir": [
+    -0.5000000000000001,
+    -0.0,
+    -0.8660254037844386
+   ],
+   "note": "pupil centre",
+   "check_max": true,
+   "expect": 0.8
+  },
+  {
+   "type": "normal",
+   "filament": 3,
+   "origin": [
+    23.169585525225408,
+    15.0,
+    12.58005851918136
+   ],
+   "dir": [
+    -0.5446390350150271,
+    -0.0,
+    -0.838670567945424
+   ],
+   "note": "pupil, below its centre",
+   "check_max": true,
+   "expect": 0.32
+  },
+  {
+   "type": "normal",
+   "filament": 2,
+   "origin": [
+    24.439805865747562,
+    15.0,
+    11.657189421854564
+   ],
+   "dir": [
+    -0.6293203910498375,
+    -0.0,
+    -0.7771459614569709
+   ],
+   "note": "oval, below the pupil",
+   "check_max": true,
+   "expect": 0.8
+  },
+  {
+   "type": "normal",
+   "filament": 2,
+   "origin": [
+    22.277217947069975,
+    16.81441421699751,
+    12.990381056766578
+   ],
+   "dir": [
+    -0.48514786313799835,
+    -0.12096094779983389,
+    -0.8660254037844386
+   ],
+   "note": "oval, beside the pupil",
+   "check_max": true,
+   "expect": 0.8
+  },
+  {
+   "type": "normal",
+   "filament": 1,
+   "origin": [
+    26.490666646784668,
+    15.0,
+    9.641814145298088
+   ],
+   "dir": [
+    -0.766044443118978,
+    -0.0,
+    -0.6427876096865393
+   ],
+   "note": "unpainted, below the oval",
+   "check_max": false,
+   "expect": 0.8
+  }
+ ],
+ "gap_box": {
+  "min": [
+   19.0,
+   10.5,
+   10.5
+  ],
+  "max": [
+   25.5,
+   19.5,
+   14.5
+  ],
+  "inside_sphere": [
+   15.0,
+   15.0,
+   0,
+   14.5
+  ]
+ },
+ "surface_check": {
+  "sphere": [
+   15.0,
+   15.0,
+   0,
+   15.0
+  ],
+  "z": [
+   10.6,
+   14.8
+  ],
+  "lon": [
+   -40,
+   40,
+   0.25
+  ]
+ }
+}

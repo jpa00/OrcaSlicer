@@ -1,0 +1,142 @@
+{
+ "name": "corner_4c",
+ "filaments": 4,
+ "minimum_paint_depth": 2.0,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 2,
+  "top_shell_layers": 4,
+  "bottom_shell_layers": 4,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  20.0,
+  20.0,
+  12.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   6.0
+  ],
+  "source_offset": [
+   10.0,
+   10.0,
+   6.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 6498,
+  "3": 6498,
+  "4": 6498
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "xy",
+   "filament": 3,
+   "origin": [
+    10,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    8
+   ],
+   "expect": 2.0,
+   "note": "front face"
+  },
+  {
+   "type": "xy",
+   "filament": 4,
+   "origin": [
+    0,
+    10
+   ],
+   "dir": [
+    1,
+    0
+   ],
+   "z": [
+    3,
+    8
+   ],
+   "expect": 2.0,
+   "note": "left face"
+  },
+  {
+   "type": "z_top",
+   "filament": 2,
+   "xy": [
+    10,
+    10
+   ],
+   "surface_z": 12,
+   "expect": 2.0,
+   "note": "top face"
+  },
+  {
+   "type": "xy",
+   "filament": 3,
+   "origin": [
+    1.0,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    3,
+    8
+   ],
+   "expect": 0.99,
+   "note": "1 mm from the left face: nearest painted face wins"
+  },
+  {
+   "type": "xy",
+   "filament": 3,
+   "origin": [
+    10,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    11,
+    11
+   ],
+   "expect": 1.09,
+   "note": "1 mm below the top: 45 deg split with the top"
+  },
+  {
+   "type": "z_top",
+   "filament": 2,
+   "xy": [
+    10,
+    1.5
+   ],
+   "surface_z": 12,
+   "expect": 1.49,
+   "note": "1.5 mm from the front face: 45 deg split with the front"
+  }
+ ]
+}

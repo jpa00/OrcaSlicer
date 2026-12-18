@@ -1,0 +1,258 @@
+{
+ "name": "paint_within_part",
+ "filaments": 3,
+ "minimum_paint_depth": 1.5,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 2,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  1.0,
+  20.0,
+  10.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   118.0,
+   118.0,
+   0.0
+  ],
+  "source_offset": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "painted_triangles": {
+  "3": 4050
+ },
+ "expect_warning": true,
+ "probes": [],
+ "multi_part": true,
+ "surface_points": [
+  [
+   0.3,
+   5,
+   3,
+   3,
+   "plate at x 0.3"
+  ],
+  [
+   0.3,
+   5,
+   7,
+   3,
+   "plate at x 0.3"
+  ],
+  [
+   0.3,
+   10,
+   3,
+   3,
+   "plate at x 0.3"
+  ],
+  [
+   0.3,
+   10,
+   7,
+   3,
+   "plate at x 0.3"
+  ],
+  [
+   0.3,
+   15,
+   3,
+   3,
+   "plate at x 0.3"
+  ],
+  [
+   0.3,
+   15,
+   7,
+   3,
+   "plate at x 0.3"
+  ],
+  [
+   0.7,
+   5,
+   3,
+   3,
+   "plate at x 0.7"
+  ],
+  [
+   0.7,
+   5,
+   7,
+   3,
+   "plate at x 0.7"
+  ],
+  [
+   0.7,
+   10,
+   3,
+   3,
+   "plate at x 0.7"
+  ],
+  [
+   0.7,
+   10,
+   7,
+   3,
+   "plate at x 0.7"
+  ],
+  [
+   0.7,
+   15,
+   3,
+   3,
+   "plate at x 0.7"
+  ],
+  [
+   0.7,
+   15,
+   7,
+   3,
+   "plate at x 0.7"
+  ],
+  [
+   1.15,
+   5,
+   3,
+   2,
+   "block 0.15 mm behind the plate"
+  ],
+  [
+   1.15,
+   5,
+   7,
+   2,
+   "block 0.15 mm behind the plate"
+  ],
+  [
+   1.15,
+   10,
+   3,
+   2,
+   "block 0.15 mm behind the plate"
+  ],
+  [
+   1.15,
+   10,
+   7,
+   2,
+   "block 0.15 mm behind the plate"
+  ],
+  [
+   1.15,
+   15,
+   3,
+   2,
+   "block 0.15 mm behind the plate"
+  ],
+  [
+   1.15,
+   15,
+   7,
+   2,
+   "block 0.15 mm behind the plate"
+  ],
+  [
+   1.3,
+   5,
+   3,
+   2,
+   "block 0.30 mm behind the plate"
+  ],
+  [
+   1.3,
+   5,
+   7,
+   2,
+   "block 0.30 mm behind the plate"
+  ],
+  [
+   1.3,
+   10,
+   3,
+   2,
+   "block 0.30 mm behind the plate"
+  ],
+  [
+   1.3,
+   10,
+   7,
+   2,
+   "block 0.30 mm behind the plate"
+  ],
+  [
+   1.3,
+   15,
+   3,
+   2,
+   "block 0.30 mm behind the plate"
+  ],
+  [
+   1.3,
+   15,
+   7,
+   2,
+   "block 0.30 mm behind the plate"
+  ],
+  [
+   1.45,
+   5,
+   3,
+   2,
+   "block 0.45 mm behind the plate"
+  ],
+  [
+   1.45,
+   5,
+   7,
+   2,
+   "block 0.45 mm behind the plate"
+  ],
+  [
+   1.45,
+   10,
+   3,
+   2,
+   "block 0.45 mm behind the plate"
+  ],
+  [
+   1.45,
+   10,
+   7,
+   2,
+   "block 0.45 mm behind the plate"
+  ],
+  [
+   1.45,
+   15,
+   3,
+   2,
+   "block 0.45 mm behind the plate"
+  ],
+  [
+   1.45,
+   15,
+   7,
+   2,
+   "block 0.45 mm behind the plate"
+  ]
+ ]
+}

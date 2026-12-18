@@ -1,0 +1,68 @@
+{
+ "name": "top_lh008",
+ "filaments": 2,
+ "minimum_paint_depth": 1.2,
+ "settings": {
+  "layer_height": 0.08,
+  "wall_loops": 3,
+  "top_shell_layers": 5,
+  "bottom_shell_layers": 4,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  20.0,
+  20.0,
+  8.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   4.0
+  ],
+  "source_offset": [
+   10.0,
+   10.0,
+   4.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 2312
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "z_top",
+   "filament": 2,
+   "xy": [
+    10,
+    10
+   ],
+   "surface_z": 8,
+   "expect": 1.2,
+   "note": "top patch centre"
+  },
+  {
+   "type": "z_top",
+   "filament": 2,
+   "xy": [
+    5,
+    5
+   ],
+   "surface_z": 8,
+   "expect": 1.2,
+   "note": "1 mm inside the patch corner"
+  }
+ ]
+}

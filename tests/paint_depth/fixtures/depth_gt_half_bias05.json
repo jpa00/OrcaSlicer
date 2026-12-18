@@ -1,0 +1,83 @@
+{
+ "name": "depth_gt_half_bias05",
+ "filaments": 2,
+ "minimum_paint_depth": 2.5,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 2,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "minimum_paint_depth_bias": 0.5,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  3.0,
+  20.0,
+  12.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   6.0
+  ],
+  "source_offset": [
+   1.5,
+   10.0,
+   6.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 1736
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "xy",
+   "filament": 2,
+   "origin": [
+    0,
+    10
+   ],
+   "dir": [
+    1,
+    0
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 0.62,
+   "note": "bias 0.5: paint share of the 3 mm plate"
+  },
+  {
+   "type": "xy",
+   "filament": 1,
+   "origin": [
+    3,
+    10
+   ],
+   "dir": [
+    -1,
+    0
+   ],
+   "z": [
+    3,
+    9
+   ],
+   "expect": 1.99,
+   "note": "bias 0.5: the unpainted share"
+  }
+ ]
+}

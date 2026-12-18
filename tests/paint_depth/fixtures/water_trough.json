@@ -1,0 +1,113 @@
+{
+ "name": "water_trough",
+ "filaments": 4,
+ "minimum_paint_depth": 0.8,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 2,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "sparse_infill_density": "100%",
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  20.000000000000004,
+  12.0,
+  6.000000000000001
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   118.0,
+   122.0,
+   0.0
+  ],
+  "source_offset": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "painted_triangles": {
+  "3": 11750,
+  "4": 4512
+ },
+ "expect_warning": true,
+ "probes": [],
+ "multi_part": true,
+ "surface_points": [
+  [
+   5.75,
+   6,
+   4.0,
+   3,
+   "ice 0.25 mm behind the wall at z 4.0"
+  ],
+  [
+   5.5,
+   6,
+   4.0,
+   3,
+   "ice 0.50 mm behind the wall at z 4.0"
+  ],
+  [
+   5.5,
+   6,
+   3.6,
+   3,
+   "ice 0.50 mm behind the wall at z 3.6"
+  ],
+  [
+   14.25,
+   6,
+   4.0,
+   1,
+   "block behind the unpainted wall"
+  ],
+  [
+   10,
+   6,
+   2.3,
+   4,
+   "floor strip at z 2.3"
+  ],
+  [
+   10,
+   6,
+   2.6,
+   4,
+   "floor strip at z 2.6"
+  ],
+  [
+   8.75,
+   6,
+   2.6,
+   1,
+   "block 0.25 mm beside the floor strip"
+  ],
+  [
+   11.25,
+   6,
+   2.6,
+   1,
+   "block 0.25 mm beside the floor strip"
+  ],
+  [
+   10,
+   6,
+   5.5,
+   2,
+   "water"
+  ]
+ ]
+}

@@ -1,0 +1,118 @@
+{
+ "name": "side_wall",
+ "filaments": 2,
+ "minimum_paint_depth": 1.5,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 2,
+  "top_shell_layers": 4,
+  "bottom_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  20.0,
+  20.0,
+  12.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   6.0
+  ],
+  "source_offset": [
+   10.0,
+   10.0,
+   6.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 1653
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "xy",
+   "filament": 2,
+   "origin": [
+    5,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    4,
+    8
+   ],
+   "expect": 1.5,
+   "note": "patch centre"
+  },
+  {
+   "type": "xy",
+   "filament": 2,
+   "origin": [
+    0.8,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    4,
+    8
+   ],
+   "expect": 0.79,
+   "note": "0.8 mm from the unpainted left face"
+  },
+  {
+   "type": "xy",
+   "filament": 1,
+   "origin": [
+    0,
+    5
+   ],
+   "dir": [
+    1,
+    0
+   ],
+   "z": [
+    4,
+    8
+   ],
+   "expect": 1.5,
+   "note": "unpainted left face keeps its outer wall"
+  },
+  {
+   "type": "xy",
+   "filament": 1,
+   "origin": [
+    15,
+    0
+   ],
+   "dir": [
+    0,
+    1
+   ],
+   "z": [
+    4,
+    8
+   ],
+   "expect": 1.5,
+   "note": "unpainted part of the front face"
+  }
+ ]
+}

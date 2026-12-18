@@ -1,0 +1,82 @@
+{
+ "name": "thin_wall",
+ "filaments": 2,
+ "minimum_paint_depth": 2.0,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 2,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  1.2000000000000002,
+  20.0,
+  10.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   128.0,
+   128.0,
+   5.0
+  ],
+  "source_offset": [
+   0.6000000238418579,
+   10.0,
+   5.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 1674
+ },
+ "expect_warning": true,
+ "probes": [
+  {
+   "type": "xy",
+   "filament": 2,
+   "origin": [
+    0,
+    10
+   ],
+   "dir": [
+    1,
+    0
+   ],
+   "z": [
+    3,
+    7
+   ],
+   "expect": 0.59,
+   "note": "1.2 mm wall, up to the protected opposite wall"
+  },
+  {
+   "type": "xy",
+   "filament": 1,
+   "origin": [
+    1.2,
+    10
+   ],
+   "dir": [
+    -1,
+    0
+   ],
+   "z": [
+    3,
+    7
+   ],
+   "expect": 0.59,
+   "note": "opposite unpainted face"
+  }
+ ]
+}
