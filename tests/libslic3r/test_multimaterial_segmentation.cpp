@@ -61,3 +61,14 @@ TEST_CASE("Multi-material segmentation resolves the outer-wall line width", "[Mu
                      Catch::Matchers::WithinAbs(c.expected, 1e-9));
     }
 }
+
+TEST_CASE("Minimum paint depth is a non-negative per-object length that defaults to disabled", "[MultiMaterialSegmentation]")
+{
+    const ConfigOptionDef *def = print_config_def.get("minimum_paint_depth");
+    REQUIRE(def != nullptr);
+    CHECK(def->type == coFloat);
+    CHECK(def->min == 0.);
+    CHECK(PrintObjectConfig().minimum_paint_depth.value == 0.);
+    CHECK(PrintObjectConfig().has("minimum_paint_depth"));
+    CHECK_FALSE(PrintRegionConfig().has("minimum_paint_depth"));
+}

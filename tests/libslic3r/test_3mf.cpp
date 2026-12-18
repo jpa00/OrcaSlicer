@@ -1678,6 +1678,66 @@ SCENARIO("Mixed-color filament setup and painting round-trip through a .3mf", "[
         }
     }
 }
+SCENARIO("Minimum paint depth round-trips through a .3mf project and object config", "[3mf][MultiMaterialSegmentation]") {
+    GIVEN("a model with a project-wide, a per-object and a per-filament project minimum_paint_depth") {
+        Model model;
+        std::string src_file = std::string(TEST_DATA_DIR) + "/test_3mf/Prusa.stl";
+        REQUIRE(load_stl(src_file.c_str(), &model));
+        model.add_default_instances();
+        ScopedTemporaryDir backup_dir("orca_paint_depth_src");
+        model.set_backup_path(backup_dir.string());
+        model.objects.front()->config.set("minimum_paint_depth", 1.5);
+
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set("minimum_paint_depth", 0.7);
+        config.set_key_value("filament_minimum_paint_depth", new ConfigOptionFloats({ -1., 0.4 }));
+
+        WHEN("stored to and reloaded from a .3mf") {
+            ScopedTemporaryFile temp(".3mf");
+            PlateData *plate = new PlateData();
+            plate->plate_index = 0;
+            const std::string test_file = temp.string();
+            StoreParams store_params;
+            store_params.path     = test_file.c_str();
+            store_params.model    = &model;
+            store_params.config   = &config;
+            store_params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence;
+            store_params.plate_data_list.push_back(plate);
+            REQUIRE(store_bbs_3mf(store_params));
+
+            Model dst_model;
+            ScopedTemporaryDir dst_backup_dir("orca_paint_depth_dst");
+            dst_model.set_backup_path(dst_backup_dir.string());
+            DynamicPrintConfig dst_config;
+            ConfigSubstitutionContext ctxt{ ForwardCompatibilitySubstitutionRule::Enable };
+            PlateDataPtrs        dst_plates;
+            std::vector<Preset*> project_presets;
+            bool   is_bbl_3mf = false, is_orca_3mf = false;
+            Semver file_version;
+            REQUIRE(load_bbs_3mf(test_file.c_str(), &dst_config, &ctxt, &dst_model, &dst_plates,
+                                 &project_presets, &is_bbl_3mf, &is_orca_3mf, &file_version, nullptr,
+                                 LoadStrategy::LoadModel | LoadStrategy::LoadConfig));
+
+            THEN("both values survive") {
+                REQUIRE(dst_config.has("minimum_paint_depth"));
+                CHECK_THAT(dst_config.opt_float("minimum_paint_depth"), Catch::Matchers::WithinAbs(0.7, 1e-9));
+                REQUIRE(dst_model.objects.size() == 1);
+                const ConfigOption *object_depth = dst_model.objects.front()->config.option("minimum_paint_depth");
+                REQUIRE(object_depth != nullptr);
+                CHECK_THAT(object_depth->getFloat(), Catch::Matchers::WithinAbs(1.5, 1e-9));
+                const auto *overrides = dst_config.option<ConfigOptionFloats>("filament_minimum_paint_depth");
+                REQUIRE(overrides != nullptr);
+                REQUIRE(overrides->values.size() == 2);
+                CHECK(overrides->values[0] < 0.);
+                CHECK_THAT(overrides->values[1], Catch::Matchers::WithinAbs(0.4, 1e-9));
+            }
+
+            release_PlateData_list(dst_plates);
+            delete plate;
+        }
+    }
+}
+
 // Locks the serialization contract of the "Publish" metadata: the orca_published flag and the
 // orca_published_keys JSON array in model.model_info->metadata_items must survive a store_bbs_3mf ->
 // load_bbs_3mf round-trip unchanged. (The full preset-preservation behavior is exercised
