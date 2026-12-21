@@ -95,10 +95,15 @@ Within d of any surface, a point of the object takes the filament of its nearest
   the project overrides it for the colour's filament in `filament_minimum_paint_depth`. The object's filament
   always uses the object's value.
 - **Slivers.** A layer cuts these 3D regions at a slant, which leaves slivers along their edges. A sliver
-  narrower than one outer wall, or a piece deep inside smaller than a square of two walls, is not printed,
-  and since it is not part of its neighbours either, it would stay empty. After the assignment, every such
-  part of any colour (the object's filament included) behind the skin goes to the nearest neighbouring
-  colour instead. The skin never changes.
+  the wall generator does not print would stay empty, since it is not part of its neighbours either. After
+  the assignment, every such part of any colour (the object's filament included) behind the skin goes to the
+  nearest neighbouring colour instead. The skin never changes. What counts as a sliver follows the generator:
+  - Classic prints nothing narrower than one outer wall; a piece smaller than a square of two walls goes too.
+  - Arachne prints a feature down to `min_feature_size`, widened to `min_bead_width`, the narrowest line it
+    plans for. Inside the object, a part narrower than `min_bead_width` goes to its neighbours: printed, it
+    would spill into them where nobody sees it, and could add a filament change to the layer. On the layer's
+    top or bottom surface, which is visible, a part only goes where it is narrower than `min_feature_size`.
+    Arachne drops a piece smaller than a square of half an outer wall, and so does this step.
 
 This assignment replaces the rest of the segmentation within the depth. Beyond it, the rest stays:
 

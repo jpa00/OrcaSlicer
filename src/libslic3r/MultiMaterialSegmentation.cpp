@@ -1,4 +1,5 @@
 #include "MultiMaterialSegmentation.hpp"
+#include "Arachne/WallToolPaths.hpp"
 #include "BoundingBox.hpp"
 #include "ClipperUtils.hpp"
 #include "Config.hpp"
@@ -1648,13 +1649,38 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
     return regions;
 }
 
+// What the wall generator prints of a layer's regions (see absorb_unprintable_slivers), scaled.
+struct SliverLimits
+{
+    float  hidden_width;  // Narrower than this inside the object, a part goes to its neighbours.
+    float  visible_width; // On a top or bottom surface, only narrower than this.
+    double min_area;      // A piece inside the object smaller than this goes to its neighbours as well.
+};
+
+// The classic generator prints nothing narrower than an outer wall. Arachne prints features down to
+// min_feature_size, widened to min_bead_width, the narrowest line it plans for; a part narrower than that would
+// spill into its neighbours, so inside the object it only keeps parts at least min_bead_width wide, and on the
+// surface everything it prints. Arachne drops pieces smaller than a square of half an outer wall (WallToolPaths).
+static SliverLimits sliver_limits(const PrintObject &print_object, const Layer &layer, const double outer_wall_line_width)
+{
+    const PrintObjectConfig &config = print_object.config();
+    if (config.wall_generator.value != PerimeterGeneratorType::Arachne)
+        return { scaled<float>(outer_wall_line_width), scaled<float>(outer_wall_line_width), sqr(scaled<double>(2. * outer_wall_line_width)) };
+    const Arachne::WallToolPathsParams params = Arachne::make_paths_params(int(layer.id()), config, print_object.print()->config());
+    const double hidden_width = std::min(double(params.min_bead_width), outer_wall_line_width);
+    return { scaled<float>(hidden_width), scaled<float>(std::min(double(params.min_feature_size), hidden_width)),
+             sqr(scaled<double>(0.5 * outer_wall_line_width)) };
+}
+
 // Layers cut the 3D regions of minimum_paint_depth at a slant, which leaves slivers along their edges. A sliver
-// narrower than one outer wall (or, deep inside, a piece smaller than a square of two walls) is not printed, and
-// as it is not part of its neighbours either, it would stay empty. Such parts of any color, the object's own filament included, go to the nearest neighbouring color
+// the wall generator does not print (see SliverLimits) would stay empty, as it is not part of its neighbours
+// either. Such parts of any color, the object's own filament included, go to the nearest neighbouring color
 // instead; a sliver that no neighbour reaches keeps its color. Nothing within `skin` of the contour moves: the
-// skin keeps the colors of the surface. by_color holds the painted colors 1..n, and the object's filament is
-// the rest of the slice.
-static void absorb_unprintable_slivers(const ExPolygons &slice, std::vector<ExPolygons> &by_color, const float min_width, const float skin)
+// skin keeps the colors of the surface. A part on the layer's top or bottom surface (`visible`) is visible too, and
+// moves only where it is too narrow to print at all. by_color holds the painted colors 1..n, and the object's
+// filament is the rest of the slice.
+static void absorb_unprintable_slivers(const ExPolygons &slice, std::vector<ExPolygons> &by_color, const SliverLimits &limits, const float skin,
+                                       const Polygons &visible)
 {
     const size_t            num_colors = by_color.size() + 1;
     std::vector<ExPolygons> regions(num_colors);
@@ -1667,14 +1693,24 @@ static void absorb_unprintable_slivers(const ExPolygons &slice, std::vector<ExPo
 
     const std::vector<ExPolygons> original = regions;
     const ExPolygons              interior = offset_ex(slice, -skin);
+    const bool                    keep_visible = !visible.empty() && limits.visible_width < limits.hidden_width;
     ExPolygons                    slivers;
-    // Pieces smaller than a square of two outer walls are not printed by Arachne either.
-    const double min_area = sqr(2. * double(min_width));
     for (ExPolygons &region : regions)
         if (!region.empty()) {
-            ExPolygons thin = intersection_ex(diff_ex(region, opening_ex(region, 0.5f * min_width)), interior);
+            ExPolygons thin = intersection_ex(diff_ex(region, opening_ex(region, 0.5f * limits.hidden_width)), interior);
+            if (keep_visible && !thin.empty()) {
+                ExPolygons    hidden;
+                const Polygons on_surface = intersection(to_polygons(thin), visible);
+                const BoundingBox surface_box = get_extents(on_surface);
+                for (ExPolygon &piece : thin)
+                    if (!surface_box.defined || !surface_box.overlap(get_extents(piece)) ||
+                        intersection(to_polygons(piece), on_surface).empty())
+                        hidden.emplace_back(std::move(piece));
+                thin = std::move(hidden);
+                append(thin, intersection_ex(diff_ex(region, opening_ex(region, 0.5f * limits.visible_width)), interior));
+            }
             for (const ExPolygon &piece : region)
-                if (piece.area() < min_area && diff_ex(ExPolygons{ piece }, interior).empty())
+                if (piece.area() < limits.min_area && diff_ex(ExPolygons{ piece }, interior).empty())
                     thin.emplace_back(piece);
             thin = union_ex(thin);
             if (!thin.empty()) {
@@ -1686,10 +1722,10 @@ static void absorb_unprintable_slivers(const ExPolygons &slice, std::vector<ExPo
     if (slivers.empty())
         return;
 
-    // Grow the printable parts into the slivers together, in steps, up to one outer wall width.
+    // Grow the printable parts into the slivers together, in steps, up to the widest sliver.
     constexpr int num_steps = 4;
     for (int step = 1; step <= num_steps && !slivers.empty(); ++step) {
-        const float             distance = min_width * float(step) / float(num_steps);
+        const float             distance = limits.hidden_width * float(step) / float(num_steps);
         std::vector<ExPolygons> taken(num_colors);
         for (size_t color_idx = 0; color_idx < num_colors && !slivers.empty(); ++color_idx) {
             if (regions[color_idx].empty())
@@ -3211,7 +3247,8 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(const PrintObject 
     // Within the depth of any surface, minimum_paint_depth decides; elsewhere the segmentation above stays.
     if (!paint_depth.empty())
         tbb::parallel_for(tbb::blocked_range<size_t>(0, num_layers), [&segmented_regions_merged, &paint_depth, &num_facets_states, &input_expolygons,
-                                                                      &outer_wall_line_width](const tbb::blocked_range<size_t> &range) {
+                                                                      &outer_wall_line_width, &paint_depth_surfaces, &layers,
+                                                                      &print_object](const tbb::blocked_range<size_t> &range) {
             for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
                 const ExPolygons &decided = paint_depth[layer_idx].back();
                 if (decided.empty())
@@ -3223,8 +3260,14 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(const PrintObject 
                     append(merged, paint_depth[layer_idx][color_idx]);
                     merged = union_ex(merged);
                 }
-                absorb_unprintable_slivers(input_expolygons[layer_idx], segmented_regions_merged[layer_idx], scaled<float>(outer_wall_line_width),
-                                           scaled<float>(paint_depth_skin * outer_wall_line_width));
+                // The layer's outer top and bottom surfaces, of all colors.
+                Polygons visible;
+                for (const std::vector<Polygons> *areas : { &paint_depth_surfaces[layer_idx].tops, &paint_depth_surfaces[layer_idx].bottoms })
+                    for (const Polygons &area : *areas)
+                        append(visible, area);
+                absorb_unprintable_slivers(input_expolygons[layer_idx], segmented_regions_merged[layer_idx],
+                                           sliver_limits(print_object, *layers[layer_idx], outer_wall_line_width),
+                                           scaled<float>(paint_depth_skin * outer_wall_line_width), visible);
             }
         }); // end of parallel_for
 
