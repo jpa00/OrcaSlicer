@@ -1264,7 +1264,6 @@ static int color_penetration_layers(const ConfigOptionInt &penetration_layers, c
 struct PaintDepthSurfaces
 {
     BoundingBox             extents; // Of all of the below.
-    std::vector<ExPolygons> voronoi; // The layer's Voronoi split by color, before mmu_segmented_region_max_width cuts it.
     std::vector<Polylines> runs;    // Contour runs of each color, at the layer's slice_z.
     std::vector<Polygons>  tops;    // Upward facing surface of each color within the layer, at its print_z.
     std::vector<Polygons>  bottoms; // Downward facing surface of each color within the layer, at its bottom_z.
@@ -1341,9 +1340,10 @@ static constexpr double paint_depth_skin = 1.5;
 // in steps of at most max_step, and a ring only takes area that no color claimed at an earlier step, so an
 // area goes to the nearest surface, up to one step. Within a step, the bias decides between paint and the
 // object's filament, and otherwise the colors grow on from what they claimed before, in finer steps (see split_ties).
-// Before any of that, the skin (the area within `skin` of the layer's contour) keeps the colors of the layer's
-// Voronoi split, which is what segmentation gives without minimum_paint_depth: every surface keeps exactly its
-// usual color, also at the tips of painted areas, and `skin` is wide enough to print a full outer wall of it.
+// Before any of that, the skin (the area within `skin` of the layer's contour) takes the color of the contour run
+// square to it, the nearest where two overlap: every wall keeps exactly its color, also at the tips of painted
+// areas, and `skin` is wide enough to print a full outer wall of it. Next to a corner where a color ends, the
+// area beyond the normals of both sides of the corner is left to the growth.
 // Where a part whose surface counts as painted covers another part, the covered part's surface below it (the
 // interface) grows its own colors as well, but only within the covered part and only where the covering parts'
 // filaments (covering_colors) do not reach to their depth from their own surface: the water keeps its depth, and
@@ -1369,8 +1369,10 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
     // Well below a growth step: the round joins of the offsets only need to approximate the circle this closely.
     const double                         arc_tolerance = scaled<double>(0.025);
     // Ties are split in finer steps, up to the widest ring a step can add below a flat top: sqrt(2 r step) at r = depth.
+    // Between the skins of two colors, across the skin.
     const double                         tie_resolution = 0.5 * max_step;
     const int                            num_tie_steps  = int(std::ceil((std::sqrt(2. * max_time * max_step) + max_step) / tie_resolution));
+    const int                            num_skin_tie_steps = int(std::ceil(skin / tie_resolution));
 
     tbb::parallel_for(tbb::blocked_range<size_t>(0, num_layers), [&](const tbb::blocked_range<size_t> &range) {
         for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
@@ -1437,7 +1439,6 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
 
             std::vector<ExPolygons>       &out       = regions[layer_idx];
             ExPolygons                     unclaimed = input_expolygons[layer_idx];
-            const std::vector<ExPolygons> &voronoi   = surfaces[layer_idx].voronoi;
             // Where the interface of a covered part may claim: within the covered parts, beyond the full reach of the
             // covering parts' filaments. Set after the skin.
             ExPolygons              interface_area;
@@ -1451,7 +1452,7 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
             // in 3D distance alone could be a large error in position in either case.
             // radius_of gives each color's radius at this step; without it, the first color takes the contested area.
             auto split_ties = [&](const ExPolygons &contested, const std::vector<ExPolygons> &candidates, std::vector<ExPolygons> &assigned,
-                                  const std::function<double(size_t)> &radius_of) {
+                                  const std::function<double(size_t)> &radius_of, const int tie_steps) {
                 // The contested area of each color; each take leaves those of all colors.
                 std::vector<ExPolygons> mine(num_facets_states);
                 for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx)
@@ -1466,7 +1467,7 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                 };
                 if (radius_of) {
                     // Only the seeds near the contested area matter: cut at the finer steps' reach, the cut edges stay beyond it.
-                    const ExPolygons        near_area = offset_ex(contested, scaled<float>(num_tie_steps * tie_resolution) + float(SCALED_EPSILON));
+                    const ExPolygons        near_area = offset_ex(contested, scaled<float>(tie_steps * tie_resolution) + float(SCALED_EPSILON));
                     const BoundingBox       near_box  = get_extents(near_area);
                     std::vector<ExPolygons> near_seeds(num_facets_states);
                     for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx)
@@ -1478,7 +1479,7 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                             if (!seeds.empty())
                                 near_seeds[color_idx] = intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(seeds, near_box), near_area);
                         }
-                    for (int tie_step = 0; tie_step <= num_tie_steps; ++tie_step) {
+                    for (int tie_step = 0; tie_step <= tie_steps; ++tie_step) {
                         bool left = false;
                         for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx) {
                             if (mine[color_idx].empty() || near_seeds[color_idx].empty())
@@ -1502,7 +1503,8 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
             // Gives each color its candidate area; where several colors reach the same area, split_ties decides. With a
             // bias, the favoured side (paint above 1, the object's filament below) takes the area both reach before that.
             enum class Ties { Nearest, Paint, Unpainted };
-            auto claim = [&](std::vector<ExPolygons> &candidates, const Ties ties, const std::function<double(size_t)> &radius_of) {
+            auto claim = [&](std::vector<ExPolygons> &candidates, const Ties ties, const std::function<double(size_t)> &radius_of,
+                             const int tie_steps) {
                 if (ties == Ties::Unpainted && !candidates.front().empty())
                     for (size_t color_idx = 1; color_idx < num_facets_states; ++color_idx)
                         if (!candidates[color_idx].empty())
@@ -1531,7 +1533,7 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                     append(contested, intersection_ex(candidates[color_idx], others));
                 }
                 if (!contested.empty())
-                    split_ties(union_ex(contested), candidates, assigned, radius_of);
+                    split_ties(union_ex(contested), candidates, assigned, radius_of, tie_steps);
                 for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx)
                     if (!assigned[color_idx].empty()) {
                         unclaimed = diff_ex(unclaimed, assigned[color_idx]);
@@ -1540,20 +1542,32 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
             };
 
             {
-                const ExPolygons        band = diff_ex(unclaimed, offset_ex(unclaimed, -scaled<float>(skin)));
-                std::vector<ExPolygons> skins(num_facets_states);
-                if (std::all_of(voronoi.begin(), voronoi.end(), [](const ExPolygons &area) { return area.empty(); }))
+                const ExPolygons              band = diff_ex(unclaimed, offset_ex(unclaimed, -scaled<float>(skin)));
+                const std::vector<Polylines> &runs = surfaces[layer_idx].runs;
+                std::vector<ExPolygons>       skins(num_facets_states);
+                bool                          painted = false;
+                for (size_t color_idx = 1; color_idx < num_facets_states; ++color_idx)
+                    painted |= has_color(runs, color_idx);
+                if (!painted)
                     // A layer without painted lines is all the object's filament.
                     skins.front() = band;
                 else
-                    for (size_t color_idx = 0; color_idx < num_facets_states && color_idx < voronoi.size(); ++color_idx) {
-                        if (voronoi[color_idx].empty())
+                    for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx) {
+                        if (!has_color(runs, color_idx))
                             continue;
-                        skins[color_idx] = intersection_ex(band, voronoi[color_idx]);
+                        // The skin of a color lies square to its contour runs: their offsets have flat ends. Next to a
+                        // corner of the contour where the color ends, the area beyond the normals of both its sides is
+                        // nobody's skin; the growth below gives it to the nearest surface, above and below as well.
+                        // (Orca's Voronoi split gives it to the color of the corner, and at times, where its graph of
+                        // the split breaks, a far larger area.) Where the skins of two colors overlap, the nearest run
+                        // takes the area.
+                        auto strip = [&](double width) {
+                            return offset(runs[color_idx], scaled<float>(width), jtRound, arc_tolerance, etOpenButt);
+                        };
+                        skins[color_idx] = intersection_ex(band, strip(skin));
                         // At the tip of a painted area the skin can be too small to print: smaller than a square of two
-                        // outer walls, which Arachne drops, leaving a dent in the surface. There the color keeps its
-                        // Voronoi area to its depth, as it would without minimum_paint_depth, where the Voronoi area
-                        // widens inwards.
+                        // outer walls, which Arachne drops, leaving a dent in the surface. There the color keeps the
+                        // area square to its runs down to its depth.
                         const double min_area = sqr(scaled<double>(2. * min_width));
                         ExPolygons        deep;
                         std::vector<bool> deep_taken;
@@ -1561,8 +1575,8 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                         for (const ExPolygon &piece : skins[color_idx])
                             if (piece.area() < min_area) {
                                 if (deep.empty()) {
-                                    deep = intersection_ex(voronoi[color_idx],
-                                                           diff_ex(unclaimed, offset_ex(unclaimed, -scaled<float>(std::max(skin, depth_by_color[color_idx])))));
+                                    const double column_depth = std::max(skin, depth_by_color[color_idx]);
+                                    deep = intersection_ex(diff_ex(unclaimed, offset_ex(unclaimed, -scaled<float>(column_depth))), strip(column_depth));
                                     deep_taken.assign(deep.size(), false);
                                 }
                                 for (size_t column_idx = 0; column_idx < deep.size(); ++column_idx)
@@ -1575,8 +1589,10 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                             append(skins[color_idx], std::move(columns));
                         skins[color_idx] = union_ex(skins[color_idx]);
                     }
-                reached = skins;
-                claim(skins, Ties::Nearest, {});
+                std::vector<ExPolygons> candidates = skins;
+                // Ties grow from this layer's contour runs alone: no other source reaches a layer at a radius this small.
+                claim(skins, Ties::Nearest, [](size_t) { return 2. * EPSILON; }, num_skin_tie_steps);
+                reached = std::move(candidates);
             }
 
             if (interface_nearby && !unclaimed.empty()) {
@@ -1620,7 +1636,7 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                         }
                 }
                 std::vector<ExPolygons> reaching = candidates;
-                claim(candidates, bias > 1. ? Ties::Paint : bias < 1. ? Ties::Unpainted : Ties::Nearest, radius_of);
+                claim(candidates, bias > 1. ? Ties::Paint : bias < 1. ? Ties::Unpainted : Ties::Nearest, radius_of, num_tie_steps);
                 for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx)
                     append(reached[color_idx], std::move(reaching[color_idx]));
             }
@@ -3116,9 +3132,6 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(const PrintObject 
     }); // end of parallel_for
     BOOST_LOG_TRIVIAL(debug) << "Print object segmentation - layers segmentation in parallel - end";
     throw_on_cancel_callback();
-
-    for (size_t layer_idx = 0; layer_idx < paint_depth_surfaces.size(); ++layer_idx)
-        paint_depth_surfaces[layer_idx].voronoi = segmented_regions[layer_idx];
 
     double                  outer_wall_line_width = 0.;
     std::vector<bool>       covering_colors(num_facets_states, false); // The filaments of parts whose surface counts as painted.

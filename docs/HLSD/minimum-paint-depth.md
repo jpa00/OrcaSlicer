@@ -68,12 +68,19 @@ Within d of any surface, a point of the object takes the filament of its nearest
   default 1). Above 1, paint wins where the two are close and extends under the unpainted surface next to
   it, which keeps painted edges opaque. Below 1, the object's filament wins instead. The visible colour
   boundary stays where it is painted either way, and unpainted surfaces are protected to the depth.
-- **Skin.** Before the growth starts, the area within 1.5 outer wall widths of the layer's contour keeps the
-  colours of the layer's usual Voronoi split, which is what segmentation gives without the option. Every
-  visible surface therefore has exactly its usual colours, and a skin wide enough for the classic and the
-  Arachne generator to print a full outer wall of it, whatever the distances decide deeper in. At the tip of
-  a painted area the skin can be smaller than a square of two outer walls, which Arachne does not print;
-  there the colour keeps its Voronoi area down to its depth, as without the option.
+- **Skin.** Before the growth starts, the area within 1.5 outer wall widths of the layer's contour takes the
+  colour of the contour run square to it: each colour's runs are offset with flat ends, and where two such
+  strips overlap, the nearest run takes the area. Every wall therefore has exactly its painted colours, and a
+  skin wide enough for the classic and the Arachne generator to print a full outer wall of it, whatever the
+  distances decide deeper in. At the tip of a painted area the skin can be smaller than a square of two outer
+  walls, which Arachne does not print; there the colour keeps the strip square to its run down to its depth.
+  - Next to a corner of the contour where a colour ends, the area beyond the normals of both sides of the
+    corner is nobody's skin, and the growth gives it to the nearest surface, the ones above and below
+    included. This matters at the tip of a hole on a gentle slope (a lake in a hollow): the area around the
+    tip lies under the next layers, and should not take the colour of the tip.
+  - The skin does not use Orca's Voronoi split of the layer. Where its graph breaks, the split can give one
+    colour a face closed by a straight chord between two colour changes, far larger than its nearest area,
+    and the skin would carry that colour millimetres along a wall painted otherwise.
 - **Growth.** All colours grow together in steps of a quarter line width, the object's filament at 1 / bias of
   their rate. A ring only takes area no colour reached at an earlier step, so an area goes to the nearest
   surface, up to one step. Within a step, the favoured side wins between paint and the object's filament.
