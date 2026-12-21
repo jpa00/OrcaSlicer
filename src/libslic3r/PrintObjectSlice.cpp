@@ -1068,6 +1068,7 @@ void PrintObject::slice()
     this->set_done(posSlice);
 }
 
+
 template<typename ThrowOnCancel>
 static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_cancel)
 {
@@ -1111,9 +1112,30 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
             }
         }
 
+    // The regions of parts whose surface counts as painted, per layer range, and the slits they close (see below):
+    // those slice_closing_radius closes within one part's slices, narrower than twice it.
+    const float                                   slit_radius = scaled<float>(print_object.config().slice_closing_radius.value);
+    std::vector<std::vector<const PrintRegion *>> surface_painted_regions(all_layer_ranges.size());
+    for (size_t range_idx = 0; range_idx < all_layer_ranges.size() && slit_radius > 0.f; ++range_idx) {
+        const PrintObjectRegions::LayerRangeRegions &layer_range = all_layer_ranges[range_idx];
+        for (const PrintObjectRegions::VolumeRegion &volume_region : layer_range.volume_regions) {
+            const ModelVolume *part   = volume_region.model_volume;
+            int                parent = volume_region.parent;
+            while (part != nullptr && !part->is_model_part() && parent >= 0) {
+                part   = layer_range.volume_regions[parent].model_volume;
+                parent = layer_range.volume_regions[parent].parent;
+            }
+            std::vector<const PrintRegion *> &regions = surface_painted_regions[range_idx];
+            if (volume_region.region != nullptr && part != nullptr && volume_surface_counts_as_paint(*part, default_region_config) &&
+                std::find(regions.begin(), regions.end(), volume_region.region) == regions.end())
+                regions.push_back(volume_region.region);
+        }
+    }
+
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, segmentation.size(), std::max(segmentation.size() / 128, size_t(1))),
-        [&print_object, &segmentation, throw_on_cancel, keep_within_part, &crosses_parts, &carried_by_region](const tbb::blocked_range<size_t> &range) {
+        [&print_object, &segmentation, throw_on_cancel, keep_within_part, &crosses_parts, &carried_by_region,
+         &surface_painted_regions, slit_radius](const tbb::blocked_range<size_t> &range) {
             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
             double       z              = print_object.get_layer(int(range.begin()))->slice_z;
             auto         it_layer_range = layer_range_first(layer_ranges, z);
@@ -1266,16 +1288,53 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                     }
                 }
 
-                // Re-create Surfaces of LayerRegions.
-                for (int region_id = 0; region_id < layer.region_count(); ++region_id) {
-                    ByRegion &src = by_region[region_id];
+                for (ByRegion &src : by_region)
                     if (src.needs_merge) {
                         // Multiple regions were merged into one.
                         src.expolygons = closing_ex(src.expolygons, scaled<float>(10. * EPSILON));
+                        src.needs_merge = false;
                     }
 
-                    layer.get_region(region_id)->slices.set(std::move(src.expolygons), stInternal);
+                // A part whose surface counts as painted fills an area of its filament next to another part, painted
+                // there or of that filament, and the slices of the two parts meet only within the precision of their
+                // meshes: in places micrometres apart. The wall generator merges the regions of a filament only where
+                // they touch, so such a slit leaves the part a piece of its own beside the other's area, and a piece
+                // that small or narrow prints nothing. The part's region takes the slits to the regions of its filament
+                // that slice_closing_radius would close within one part.
+                const std::vector<const PrintRegion *> &surface_painted = surface_painted_regions[it_layer_range - layer_ranges.begin()];
+                if (!surface_painted.empty()) {
+                    Polygons    occupied;
+                    for (const ByRegion &src : by_region)
+                        append(occupied, to_polygons(src.expolygons));
+                    for (const PrintRegion *region : surface_painted) {
+                        ByRegion &part = by_region[region->print_object_region_id()];
+                        if (part.expolygons.empty())
+                            continue;
+                        ExPolygons same_filament;
+                        for (int region_id = 0; region_id < layer.region_count(); ++region_id)
+                            if (region_id != region->print_object_region_id() &&
+                                layer.get_region(region_id)->region().config().outer_wall_filament_id.value ==
+                                    region->config().outer_wall_filament_id.value)
+                                append(same_filament, by_region[region_id].expolygons);
+                        if (same_filament.empty())
+                            continue;
+                        const Polygons near_part  = offset(part.expolygons, slit_radius);
+                        const Polygons near_other = offset(same_filament, slit_radius);
+                        ExPolygons     slits;
+                        for (ExPolygon &gap : diff_ex(closing_ex(union_ex(part.expolygons, same_filament), slit_radius), occupied))
+                            if (!intersection(to_polygons(gap), near_part).empty() && !intersection(to_polygons(gap), near_other).empty())
+                                slits.emplace_back(std::move(gap));
+                        if (slits.empty())
+                            continue;
+                        append(occupied, to_polygons(slits));
+                        append(part.expolygons, std::move(slits));
+                        part.expolygons = union_ex(part.expolygons);
+                    }
                 }
+
+                // Re-create Surfaces of LayerRegions.
+                for (int region_id = 0; region_id < layer.region_count(); ++region_id)
+                    layer.get_region(region_id)->slices.set(std::move(by_region[region_id].expolygons), stInternal);
             }
         });
 }

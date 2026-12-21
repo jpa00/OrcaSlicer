@@ -598,6 +598,20 @@ def fixtures():
                      + [[x, 6, 2.6, 1, f'block {abs(x - (9 if x < 9 else 11)):.2f} mm beside the floor strip'] for x in (8.75, 11.25)]
                      + [[10, 6, 5.5, 2, 'water']]))
 
+    # A block painted with water (2) on its face x = 10, and beside that face a water part (filament 2, surface counts
+    # as painted) 0.08 mm thick, 5 micrometres away: the two parts' slices meet only within the precision of their
+    # meshes. Thinner than any wall, the part prints only as part of the painted water beside it, whose outer wall
+    # then reaches to the part's face.
+    F.append(dict(
+        name='water_slit', filaments=2, depth=0.5, cell=0.5,
+        settings=dict(layer_height=0.2, wall_loops=2, top_shell_layers=3, bottom_shell_layers=3),
+        mesh=box(10, 10, 4), paint=face(X, 1, 2),
+        parts=[dict(mesh=prism([(10.005, 0), (10.085, 0), (10.085, 10), (10.005, 10)], 4, lambda u, v, w: (u, v, w)), extruder=2,
+                    surface_counts_as_paint=True)],
+        probes=[],
+        surface_points=[[10.07, y, z, 2, f'water part at y {y}, z {z}'] for y in (3, 5, 7) for z in (1.1, 2.1, 3.1)]
+                     + [[9.85, 5, 2.1, 2, 'painted face']]))
+
     # Tops sloping at 10, 20 and 30 degrees, rising along +x, probed along their normals.
     zs = [3.0]
     for a in (10, 20, 30):

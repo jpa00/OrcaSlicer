@@ -135,6 +135,14 @@ The part is also printed where it is thinner than a layer or a line, for example
   Its surface still does, as the up-facing area of the layer it lies in, from which the depth is measured.
 - A part cut at a slant into strips narrower than one extrusion gets the depth along its normal instead.
 
+Such a part is usually modelled to fill an area next to another part that is painted with its filament (a
+lake's end in a terrain painted as water), and the two meshes meet only within their precision: in places a
+few micrometres apart. The wall generator merges the regions of a filament only where they touch, so such a
+slit would leave the part a piece of its own, too small or narrow to print, beside the painted area. After the
+segmentation, the part's region therefore takes the slits between it and the regions of its filament that
+`slice_closing_radius` closes within one part's slices (narrower than twice its value), and the two print as one
+area. With the radius at 0, nothing is closed.
+
 Two surfaces of different parts can fall into the same layer: a thin part lying on another one. The slices
 cannot show that one covers the other, so where a painted (or flagged) top and an unpainted top of the same
 layer overlap, the painted one is the outer surface. The same holds for bottoms.

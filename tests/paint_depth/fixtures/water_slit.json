@@ -1,0 +1,118 @@
+{
+ "name": "water_slit",
+ "filaments": 2,
+ "minimum_paint_depth": 0.5,
+ "settings": {
+  "layer_height": 0.2,
+  "wall_loops": 2,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+ },
+ "object_depth": null,
+ "size": [
+  10.0,
+  10.0,
+  4.0
+ ],
+ "to_plate": {
+  "matrix": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   122.957501,
+   123.0,
+   0.0
+  ],
+  "source_offset": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "painted_triangles": {
+  "2": 1682
+ },
+ "expect_warning": false,
+ "probes": [],
+ "multi_part": true,
+ "surface_points": [
+  [
+   10.07,
+   3,
+   1.1,
+   2,
+   "water part at y 3, z 1.1"
+  ],
+  [
+   10.07,
+   3,
+   2.1,
+   2,
+   "water part at y 3, z 2.1"
+  ],
+  [
+   10.07,
+   3,
+   3.1,
+   2,
+   "water part at y 3, z 3.1"
+  ],
+  [
+   10.07,
+   5,
+   1.1,
+   2,
+   "water part at y 5, z 1.1"
+  ],
+  [
+   10.07,
+   5,
+   2.1,
+   2,
+   "water part at y 5, z 2.1"
+  ],
+  [
+   10.07,
+   5,
+   3.1,
+   2,
+   "water part at y 5, z 3.1"
+  ],
+  [
+   10.07,
+   7,
+   1.1,
+   2,
+   "water part at y 7, z 1.1"
+  ],
+  [
+   10.07,
+   7,
+   2.1,
+   2,
+   "water part at y 7, z 2.1"
+  ],
+  [
+   10.07,
+   7,
+   3.1,
+   2,
+   "water part at y 7, z 3.1"
+  ],
+  [
+   9.85,
+   5,
+   2.1,
+   2,
+   "painted face"
+  ]
+ ]
+}

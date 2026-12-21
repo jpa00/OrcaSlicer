@@ -104,7 +104,7 @@ Checks per fixture:
   The longest wrong-colour stretch along the surface may be at most 0.3 mm, since the usual segmentation
   already lands up to 0.23 mm off a painted edge. With the baseline comparison, the number of unprinted
   surface samples may be at most 1.5 × that of the same project at d = 0, plus 5.
-- **points** (fixtures with `surface_points`: `water_part`, `paint_within_part`, `water_edge`, `water_trough`): 3D points just below the surface (water below
+- **points** (fixtures with `surface_points`: `water_part`, `paint_within_part`, `water_edge`, `water_trough`, `water_slit`): 3D points just below the surface (water below
   the water part's surface, land below the land's), each with its expected filament. Within one layer in Z,
   like the depth probes: the point's own layer or the one above or below must print it.
 - **warning**: `Requested paint depth exceeds outer shell thickness…` is in the `--debug 2` log exactly when expected.

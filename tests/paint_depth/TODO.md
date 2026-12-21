@@ -319,6 +319,6 @@ got only 1–2 layers of paint; with both at 0, the paint was unbounded and stil
 
 ## Status
 
-- End-to-end: `run_tests.py` passes 227/227 checks over 29 fixtures (probes, warning, round trip of config and G-code, `d = 0` identical to the baseline build).
+- End-to-end: `run_tests.py` passes 231/231 checks over 30 fixtures (probes, warning, round trip of config and G-code, `d = 0` identical to the baseline build).
 - Unit tests: all 1308 pass (`ctest -LE RequiresApp`), including the new `[MultiMaterialSegmentation]` tests (11 in fff_print, 3 in libslic3r).
 - Verified from a clean shell (`env -i`) exactly as the README says.
