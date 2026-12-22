@@ -37,7 +37,9 @@
 #include <array>
 #include <limits>
 #include <chrono>
+#include <type_traits>
 #include <utility>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <boost/log/trivial.hpp>
@@ -1325,6 +1327,76 @@ static Polylines unpainted_contour_runs(const ExPolygons &slice)
     return runs;
 }
 
+// On a plate of many pieces in one object, a single Clipper operation on a whole layer sweeps the edges of all of them at
+// once, which costs far more than the pieces apart. The helpers below keep the operations of minimum_paint_depth local.
+
+// The intersection of polygons (non-zero fill) with an area, piece by piece of the area: each piece meets only the
+// polygons whose bounding box overlaps its own.
+static ExPolygons intersect_by_piece(const Polygons &polygons, const ExPolygons &area)
+{
+    std::vector<BoundingBox> boxes;
+    boxes.reserve(polygons.size());
+    for (const Polygon &polygon : polygons)
+        boxes.emplace_back(get_extents(polygon));
+    ExPolygons out;
+    Polygons   near;
+    for (const ExPolygon &piece : area) {
+        const BoundingBox piece_box = get_extents(piece.contour);
+        near.clear();
+        for (size_t i = 0; i < polygons.size(); ++i)
+            if (boxes[i].overlap(piece_box))
+                near.emplace_back(polygons[i]);
+        if (!near.empty())
+            append(out, intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(near, piece_box.inflated(SCALED_EPSILON)), ExPolygons{ piece }));
+    }
+    return out;
+}
+
+// The paths that, inflated by margin, overlap box, in groups by the cell of their center, to be offset group by group.
+// A polygon's holes follow it (as to_polygons(ExPolygons) orders them) and stay in its group. The offsets of the
+// groups may overlap: their union is the offset of all.
+template<class Paths>
+static std::vector<Paths> group_nearby(const Paths &paths, const BoundingBox &box, const coord_t margin)
+{
+    static const coord_t                cell = scaled<coord_t>(10.);
+    std::vector<Paths>                  groups;
+    std::unordered_map<int64_t, size_t> group_of_cell;
+    Paths                              *group = nullptr;
+    for (const auto &path : paths) {
+        if constexpr (std::is_same_v<Paths, Polygons>)
+            if (!path.is_counter_clockwise()) {
+                if (group != nullptr)
+                    group->emplace_back(path); // A hole of the polygon before it.
+                continue;
+            }
+        const BoundingBox path_box = get_extents(path);
+        if (!path_box.inflated(margin).overlap(box)) {
+            group = nullptr;
+            continue;
+        }
+        const Point   center = path_box.center();
+        const int64_t key    = (int64_t(center.x() / cell) << 32) ^ int64_t(uint32_t(center.y() / cell));
+        auto [it, added]     = group_of_cell.try_emplace(key, groups.size());
+        if (added)
+            groups.emplace_back();
+        group = &groups[it->second];
+        group->emplace_back(path);
+    }
+    return groups;
+}
+
+// The pieces whose bounding box, inflated by margin, overlaps one of the boxes.
+static ExPolygons pieces_near(const ExPolygons &pieces, const std::vector<BoundingBox> &boxes, const coord_t margin)
+{
+    ExPolygons out;
+    for (const ExPolygon &piece : pieces) {
+        const BoundingBox box = get_extents(piece.contour).inflated(margin);
+        if (std::any_of(boxes.begin(), boxes.end(), [&box](const BoundingBox &other) { return other.overlap(box); }))
+            out.emplace_back(piece);
+    }
+    return out;
+}
+
 // minimum_paint_depth: within the depth of any surface, a point of the object takes the filament of its
 // nearest surface. Unpainted surfaces count for the object's own filament (color 0), and their distance
 // weighs `bias` (minimum_paint_depth_bias) times: above 1 paint wins against the object's filament where the
@@ -1423,16 +1495,21 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                     const std::vector<Polygons>  &tops      = from_interface ? src.interface_tops : src.tops;
                     const std::vector<Polygons>  &bottoms   = from_interface ? src.interface_bottoms : src.bottoms;
                     if (has_color(runs, color_idx))
-                        if (double r2 = reach_at(src_layer.slice_z - z); r2 > 0.)
-                            append(reach, offset(runs[color_idx], footprint ? float(10 * SCALED_EPSILON) : scaled<float>(std::sqrt(r2)), jtRound, arc_tolerance,
-                                                 etOpenRound));
+                        if (double r2 = reach_at(src_layer.slice_z - z); r2 > 0.) {
+                            const float delta = footprint ? float(10 * SCALED_EPSILON) : scaled<float>(std::sqrt(r2));
+                            for (const Polylines &group : group_nearby(runs[color_idx], box, coord_t(delta) + SCALED_EPSILON))
+                                append(reach, offset(group, delta, jtRound, arc_tolerance, etOpenRound));
+                        }
                     for (const auto &[areas, area_z] : { std::make_pair(&tops, src_layer.print_z), std::make_pair(&bottoms, src_layer.bottom_z()) })
                         if (has_color(*areas, color_idx))
                             if (double r2 = reach_at(area_z - z); r2 > 0.) {
-                                if (footprint)
-                                    append(reach, (*areas)[color_idx]);
-                                else
-                                    append(reach, offset((*areas)[color_idx], scaled<float>(std::sqrt(r2)), jtRound, arc_tolerance));
+                                const float delta = footprint ? 0.f : scaled<float>(std::sqrt(r2));
+                                for (Polygons &group : group_nearby((*areas)[color_idx], box, coord_t(delta) + SCALED_EPSILON)) {
+                                    if (footprint)
+                                        append(reach, std::move(group));
+                                    else
+                                        append(reach, offset(group, delta, jtRound, arc_tolerance));
+                                }
                             }
                 }
                 return reach;
@@ -1478,7 +1555,7 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                             if (!interface_area.empty())
                                 append(seeds, reach_of(color_idx, radius_of(color_idx), true, near_box, true));
                             if (!seeds.empty())
-                                near_seeds[color_idx] = intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(seeds, near_box), near_area);
+                                near_seeds[color_idx] = intersect_by_piece(seeds, near_area);
                         }
                     for (int tie_step = 0; tie_step <= tie_steps; ++tie_step) {
                         bool left = false;
@@ -1486,9 +1563,16 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                             if (mine[color_idx].empty() || near_seeds[color_idx].empty())
                                 continue;
                             left = true;
-                            ExPolygons area = tie_step == 0 ? intersection_ex(mine[color_idx], near_seeds[color_idx]) :
-                                                              intersection_ex(mine[color_idx], offset(near_seeds[color_idx], scaled<float>(tie_step * tie_resolution),
-                                                                                                      jtRound, arc_tolerance));
+                            // Only the seeds within this step's reach of what is still contested can take any of it.
+                            const coord_t            grow = scaled<coord_t>(tie_step * tie_resolution);
+                            std::vector<BoundingBox> mine_boxes;
+                            for (const ExPolygon &piece : mine[color_idx])
+                                mine_boxes.emplace_back(get_extents(piece.contour));
+                            const ExPolygons seeds = pieces_near(near_seeds[color_idx], mine_boxes, grow + SCALED_EPSILON);
+                            if (seeds.empty())
+                                continue;
+                            ExPolygons area = tie_step == 0 ? intersection_ex(mine[color_idx], seeds) :
+                                                              intersect_by_piece(offset(seeds, float(grow), jtRound, arc_tolerance), mine[color_idx]);
                             if (!area.empty())
                                 take(color_idx, std::move(area));
                         }
@@ -1616,23 +1700,21 @@ static std::vector<std::vector<ExPolygons>> paint_depth_regions(const ConstLayer
                     return std::min(time / (color_idx == 0 ? bias : 1.), depth_by_color[color_idx]);
                 };
                 const BoundingBox       unclaimed_extents = get_extents(unclaimed);
+                // What the interface of a covered part may still claim, the same for every color.
+                const ExPolygons        unclaimed_interface = interface_area.empty() ? ExPolygons() : intersection_ex(unclaimed, interface_area);
                 for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx) {
                     const double scale       = color_idx == 0 ? bias : 1.;
                     const double color_depth = depth_by_color[color_idx];
                     const double radius      = radius_of(color_idx);
                     if (radius <= std::min(prev_time / scale, color_depth))
                         continue; // This color reached its depth at an earlier step.
-                    BoundingBox unclaimed_box = unclaimed_extents;
-                    unclaimed_box.offset(scaled<coord_t>(radius));
-                    // The intersection's non-zero fill rule unites the overlapping offsets; clipping them to what is
-                    // left to claim first keeps the intersection small.
-                    const BoundingBox clip_box = unclaimed_extents.inflated(SCALED_EPSILON);
-                    if (Polygons reach = reach_of(color_idx, radius, false, unclaimed_box); !reach.empty())
-                        candidates[color_idx] = intersection_ex(unclaimed, ClipperUtils::clip_clipper_polygons_with_subject_bbox(reach, clip_box));
-                    if (!interface_area.empty())
-                        if (Polygons reach = reach_of(color_idx, radius, true, unclaimed_box); !reach.empty()) {
-                            append(candidates[color_idx], intersection_ex(intersection_ex(unclaimed, interface_area),
-                                                                          ClipperUtils::clip_clipper_polygons_with_subject_bbox(reach, clip_box)));
+                    // The intersections' non-zero fill rule unites the overlapping offsets.
+                    if (Polygons reach = reach_of(color_idx, radius, false, unclaimed_extents.inflated(scaled<coord_t>(radius))); !reach.empty())
+                        candidates[color_idx] = intersect_by_piece(reach, unclaimed);
+                    if (!unclaimed_interface.empty())
+                        if (Polygons reach = reach_of(color_idx, radius, true, get_extents(unclaimed_interface).inflated(scaled<coord_t>(radius)));
+                            !reach.empty()) {
+                            append(candidates[color_idx], intersect_by_piece(reach, unclaimed_interface));
                             candidates[color_idx] = union_ex(candidates[color_idx]);
                         }
                 }
@@ -3222,7 +3304,8 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(const PrintObject 
                 for (std::vector<Polygons> *areas : { &surfaces.tops, &surfaces.bottoms, &surfaces.interface_tops, &surfaces.interface_bottoms })
                     for (Polygons &area : *areas)
                         if (!area.empty()) {
-                            area = polygons_simplify(area, simplify_tolerance);
+                            // Each outer contour followed by its holes, for group_nearby().
+                            area = to_polygons(union_ex(polygons_simplify(area, simplify_tolerance)));
                             surfaces.extents.merge(get_extents(area));
                         }
             }
