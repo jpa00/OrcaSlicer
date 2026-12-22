@@ -811,3 +811,19 @@ TEST_CASE("An even-odd union of a path retracing its edges covers the same area 
                                       { 0, 0 }, { 0, 3 }, { 5, 3 }, { 0, 0 }, { 3, 3 }, { 2, 3 } }) };
     CHECK_THAT(area(union_ex(subject, pftEvenOdd)), Catch::Matchers::WithinRel(area(union_(subject, pftEvenOdd)), 1e-9));
 }
+
+TEST_CASE("An expolygon whose hole nearly touches the top of its contour offsets as an expolygon", "[ClipperUtils]") {
+    // Dropping the short edges of the contour drops its topmost vertex, which leaves the top of the hole higher than
+    // the rest of the contour. ClipperOffset took the orientation of the group from the hole and offset it reversed:
+    // shrinking left nothing. Reduced from a layer of painted water.
+    const ExPolygon expoly(Polygon({ { 0, 0 }, { 10000000, 0 }, { 10000000, 9999996 }, { 9999980, 10000000 }, { 0, 9999996 } }),
+                           Polygon({ { 9999970, 9999999 }, { 9999000, 8000000 }, { 9000000, 8000000 } }));
+    REQUIRE(expoly.contour.is_counter_clockwise());
+    REQUIRE(expoly.holes.front().is_clockwise());
+    const double shrunk = area(offset_ex(expoly, -8600.f));
+    CHECK(shrunk > 0.99 * expoly.area());
+    CHECK(shrunk < expoly.area());
+    const double grown = area(offset_ex(expoly, 8600.f));
+    CHECK(grown > expoly.area());
+    CHECK(grown < 1.01 * expoly.area());
+}

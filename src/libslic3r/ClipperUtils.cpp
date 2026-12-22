@@ -223,9 +223,10 @@ C2::Paths64 to_paths64(PathsProvider &&paths)
     return out;
 }
 
-// Drops vertices closer than `shortest` to the last kept one, like Clipper1's ShortestEdgeLength.
+// Drops vertices closer than `shortest` to the last kept one, like Clipper1's ShortestEdgeLength. With keep_lowest,
+// the vertex ClipperOffset takes a group's orientation from (the largest y, then the smallest x) stays.
 template<class PathT>
-bool append_offset_path(C2::Paths64 &out, const PathT &path, double shortest, C2::EndType end)
+bool append_offset_path(C2::Paths64 &out, const PathT &path, double shortest, C2::EndType end, bool keep_lowest = false)
 {
     int high = int(path.size()) - 1;
     if (high < 0)
@@ -236,14 +237,21 @@ bool append_offset_path(C2::Paths64 &out, const PathT &path, double shortest, C2
         const double dy = double(py(a) - py(b));
         return shortest2 > 0. ? dx * dx + dy * dy < shortest2 : dx == 0. && dy == 0.;
     };
+    int lowest = -1;
+    if (keep_lowest) {
+        lowest = 0;
+        for (int i = 1; i <= high; ++ i)
+            if (py(path[i]) > py(path[lowest]) || (py(path[i]) == py(path[lowest]) && px(path[i]) < px(path[lowest])))
+                lowest = i;
+    }
     if (end == C2::EndType::Polygon || end == C2::EndType::Joined)
-        while (high > 0 && same(path[high], path[0]))
+        while (high > 0 && high != lowest && same(path[high], path[0]))
             -- high;
     C2::Path64 dst;
     dst.reserve(high + 1);
     dst.emplace_back(px(path[0]), py(path[0]));
     for (int i = 1, last = 0; i <= high; ++ i)
-        if (! same(path[i], path[last])) {
+        if (i == lowest || ! same(path[i], path[last])) {
             dst.emplace_back(px(path[i]), py(path[i]));
             last = i;
         }
@@ -499,31 +507,55 @@ inline const ExPolygon& expolygon_of(const ExPolygon *expoly) { return *expoly; 
 inline const ExPolygon& expolygon_of(const Surface &surface) { return surface.expolygon; }
 inline const ExPolygon& expolygon_of(const Surface *surface) { return surface->expolygon; }
 
-// Clipper1 ignored the orientation of expolygons, a single group needs CCW contours and CW holes.
+// Whether ClipperOffset takes the orientation of a group of closed paths from a clockwise one: from the path of its
+// lowest vertex, the one with the largest y and then the smallest x, first in the order of the paths.
+static bool c2_lowest_path_is_clockwise(const C2::Paths64 &paths)
+{
+    const C2::Path64 *lowest = nullptr;
+    C2::Point64       bottom(INT64_MAX, INT64_MIN);
+    for (const C2::Path64 &path : paths)
+        for (const C2::Point64 &pt : path)
+            if (pt.y > bottom.y || (pt.y == bottom.y && pt.x < bottom.x)) {
+                bottom = pt;
+                lowest = &path;
+            }
+    return lowest != nullptr && C2::Area(*lowest) < 0.;
+}
+
+// Clipper1 ignored the orientation of expolygons, a single group needs CCW contours and CW holes. ClipperOffset
+// takes the orientation of the group from its lowest path, which must be a contour: dropping short edges can drop
+// the lowest vertex of a contour and leave a hole that nearly touches it there lower than the rest of it, and the
+// whole group would offset reversed. Then the contours keep their lowest vertices.
 template<class ExPolygonRange, class TOut>
 void c2_offset_expolygons(const ExPolygonRange &src, float delta, JoinType joinType, double miterLimit, TOut &out)
 {
     const double shortest = std::abs(delta * ClipperOffsetShortestEdgeFactor);
     C2::Paths64  paths;
-    for (const auto &item : src) {
-        const ExPolygon &expoly = expolygon_of(item);
-        if (! append_offset_path(paths, expoly.contour.points, shortest, C2::EndType::Polygon))
-            continue;
-        if (const double area = C2::Area(paths.back()); area == 0.) {
-            // A degenerate contour vanishes when shrunk and encloses no hole when grown.
-            if (delta < 0.)
-                paths.pop_back();
-            continue;
-        } else if (area < 0.)
-            std::reverse(paths.back().begin(), paths.back().end());
-        for (const Polygon &hole : expoly.holes)
-            if (append_offset_path(paths, hole.points, shortest, C2::EndType::Polygon)) {
-                if (const double area = C2::Area(paths.back()); area == 0.)
+    auto         collect = [&src, delta, shortest, &paths](bool keep_lowest) {
+        paths.clear();
+        for (const auto &item : src) {
+            const ExPolygon &expoly = expolygon_of(item);
+            if (! append_offset_path(paths, expoly.contour.points, shortest, C2::EndType::Polygon, keep_lowest))
+                continue;
+            if (const double area = C2::Area(paths.back()); area == 0.) {
+                // A degenerate contour vanishes when shrunk and encloses no hole when grown.
+                if (delta < 0.)
                     paths.pop_back();
-                else if (area > 0.)
-                    std::reverse(paths.back().begin(), paths.back().end());
-            }
-    }
+                continue;
+            } else if (area < 0.)
+                std::reverse(paths.back().begin(), paths.back().end());
+            for (const Polygon &hole : expoly.holes)
+                if (append_offset_path(paths, hole.points, shortest, C2::EndType::Polygon)) {
+                    if (const double area = C2::Area(paths.back()); area == 0.)
+                        paths.pop_back();
+                    else if (area > 0.)
+                        std::reverse(paths.back().begin(), paths.back().end());
+                }
+        }
+    };
+    collect(false);
+    if (c2_lowest_path_is_clockwise(paths))
+        collect(true);
     C2::ClipperOffset co;
     c2_offset_setup(co, delta, joinType, miterLimit);
     co.AddPaths(paths, to_c2(joinType), C2::EndType::Polygon);
