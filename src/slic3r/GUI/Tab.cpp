@@ -3453,6 +3453,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("paint_keep_within_part", "multimaterial_settings_advanced#keep-paint-within-its-part");
         optgroup->append_single_option_line("paint_unprintable_areas", "multimaterial_settings_advanced#unprintable-color-areas");
         optgroup->append_single_option_line("paint_unprintable_areas_cross_parts", "multimaterial_settings_advanced#unprintable-areas-cross-parts");
+        optgroup->append_single_option_line("paint_parts_take_over", "multimaterial_settings_advanced#parts-take-over-connected-paint");
         optgroup->append_single_option_line("interlocking_beam_width", "multimaterial_settings_advanced#interlocking-beam-width");
         optgroup->append_single_option_line("interlocking_orientation", "multimaterial_settings_advanced#interlocking-direction");
         optgroup->append_single_option_line("interlocking_beam_layer_count", "multimaterial_settings_advanced#interlocking-beam-layers");

@@ -15,6 +15,8 @@
 #include <vector>
 #include <utility>
 #include <map>
+#include <numeric>
+#include <set>
 
 #include "BoundingBox.hpp"
 #include "ClipperUtils.hpp"
@@ -1268,6 +1270,366 @@ static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegio
     }
 }
 
+// paint_parts_take_over: paint of a filament that is connected to a part of that filament, within a layer where they
+// touch and between layers where they overlap, moves to that part's region and prints with its settings. A connected
+// set goes as a whole to the part with the most contact; parts whose walls are generated together anyway count
+// together. Only regions change, never a filament. See "Parts taking over paint of their filament" in
+// docs/HLSD/minimum-paint-depth.md.
+template<typename ThrowOnCancel>
+static void take_over_painted_areas(PrintObject &print_object, ThrowOnCancel throw_on_cancel)
+{
+    using Chain               = std::vector<const ModelVolume *>;
+    const auto &layer_ranges  = print_object.shared_regions()->layer_ranges;
+    const int   num_regions   = int(print_object.num_printing_regions());
+    const int   num_layers    = int(print_object.layer_count());
+    auto        filament_of   = [&print_object](int region_id) {
+        return print_object.printing_region(size_t(region_id)).config().outer_wall_filament_id.value;
+    };
+
+    // Per layer range: the part (index into parts) whose region each region is, the painted regions that are no
+    // part's, the modifiers over each of those, and the part's region under given modifiers.
+    struct RangeRegions
+    {
+        std::vector<int>                  owner;
+        std::vector<std::vector<Chain>>   chains;
+        std::map<std::pair<int, Chain>, int> target;
+    };
+    std::vector<const ModelVolume *> parts;
+    std::vector<RangeRegions>        ranges(layer_ranges.size());
+    std::set<int>                    filaments;
+    for (size_t range_idx = 0; range_idx < layer_ranges.size(); ++range_idx) {
+        const PrintObjectRegions::LayerRangeRegions &layer_range = layer_ranges[range_idx];
+        RangeRegions                                &out         = ranges[range_idx];
+        out.owner.assign(num_regions, -1);
+        out.chains.assign(num_regions, {});
+        // The part a volume region belongs to, and the modifiers between them.
+        auto part_of = [&layer_range](int idx, Chain &chain) -> const ModelVolume * {
+            chain.clear();
+            for (; idx >= 0; idx = layer_range.volume_regions[idx].parent) {
+                const ModelVolume *volume = layer_range.volume_regions[idx].model_volume;
+                if (volume == nullptr)
+                    return nullptr;
+                if (volume->is_model_part())
+                    return volume;
+                chain.emplace_back(volume);
+            }
+            return nullptr;
+        };
+        Chain chain;
+        for (int idx = 0; idx < int(layer_range.volume_regions.size()); ++idx) {
+            const PrintObjectRegions::VolumeRegion &volume_region = layer_range.volume_regions[idx];
+            const ModelVolume                      *part          = volume_region.region ? part_of(idx, chain) : nullptr;
+            if (part == nullptr)
+                continue;
+            const int owner     = int(std::find(parts.begin(), parts.end(), part) - parts.begin());
+            if (owner == int(parts.size()))
+                parts.emplace_back(part);
+            const int region_id = volume_region.region->print_object_region_id();
+            if (out.owner[region_id] < 0)
+                out.owner[region_id] = owner;
+            out.target.emplace(std::make_pair(owner, chain), region_id);
+        }
+        std::set<int> owned_filaments;
+        for (int region_id = 0; region_id < num_regions; ++region_id)
+            if (out.owner[region_id] >= 0)
+                owned_filaments.insert(filament_of(region_id));
+        for (const PrintObjectRegions::PaintedRegion &painted : layer_range.painted_regions) {
+            const int region_id = painted.region->print_object_region_id();
+            // A painted region shared with a part's region already has that part's settings.
+            if (out.owner[region_id] >= 0 || part_of(painted.parent, chain) == nullptr)
+                continue;
+            if (std::find(out.chains[region_id].begin(), out.chains[region_id].end(), chain) == out.chains[region_id].end())
+                out.chains[region_id].emplace_back(chain);
+            if (owned_filaments.count(filament_of(region_id)))
+                filaments.insert(filament_of(region_id));
+        }
+    }
+    if (filaments.empty())
+        return;
+
+    std::vector<size_t> range_of_layer(num_layers);
+    {
+        auto it = layer_range_first(layer_ranges, print_object.get_layer(0)->slice_z);
+        for (int layer_id = 0; layer_id < num_layers; ++layer_id) {
+            it                       = layer_range_next(layer_ranges, it, print_object.get_layer(layer_id)->slice_z);
+            range_of_layer[layer_id] = size_t(it - layer_ranges.begin());
+        }
+    }
+    auto is_candidate = [&](int layer_id, int region_id) {
+        const RangeRegions &range = ranges[range_of_layer[layer_id]];
+        return range.owner[region_id] < 0 && !range.chains[region_id].empty();
+    };
+
+    // The islands of each filament per layer: what touches of all its regions.
+    struct Island
+    {
+        int                                 filament;
+        ExPolygon                           shape;
+        BoundingBox                         bbox;
+        std::vector<std::pair<int, size_t>> candidates; // region, surface
+        ExPolygons                          candidate;
+        std::vector<std::pair<int, ExPolygons>> owners;  // part, its area
+        std::vector<std::pair<int, double>> borders;     // part, length of its border with the candidate area in mm
+    };
+    std::vector<std::vector<Island>> islands(num_layers);
+    tbb::parallel_for(tbb::blocked_range<int>(0, num_layers), [&](const tbb::blocked_range<int> &range) {
+        for (int layer_id = range.begin(); layer_id < range.end(); ++layer_id) {
+            throw_on_cancel();
+            const Layer        &layer  = *print_object.get_layer(layer_id);
+            const RangeRegions &ranges_here = ranges[range_of_layer[layer_id]];
+            for (const int filament : filaments) {
+                std::vector<std::pair<int, size_t>> pieces;
+                Polygons                            all;
+                for (int region_id = 0; region_id < num_regions; ++region_id) {
+                    const bool candidate = is_candidate(layer_id, region_id);
+                    if (filament_of(region_id) != filament || (!candidate && ranges_here.owner[region_id] < 0))
+                        continue;
+                    const Surfaces &surfaces = layer.get_region(region_id)->slices.surfaces;
+                    for (size_t i = 0; i < surfaces.size(); ++i) {
+                        pieces.emplace_back(region_id, i);
+                        append(all, to_polygons(surfaces[i].expolygon));
+                    }
+                }
+                if (pieces.empty())
+                    continue;
+                const size_t first = islands[layer_id].size();
+                for (ExPolygon &shape : union_safety_offset_ex(all)) {
+                    Island island;
+                    island.filament = filament;
+                    island.bbox     = get_extents(shape);
+                    island.shape    = std::move(shape);
+                    islands[layer_id].emplace_back(std::move(island));
+                }
+                for (const auto &[region_id, surface_idx] : pieces) {
+                    const ExPolygon  &piece = layer.get_region(region_id)->slices.surfaces[surface_idx].expolygon;
+                    const BoundingBox box   = get_extents(piece);
+                    // Each piece lies within one island. Its box picks it, unless the boxes of several islands hold it.
+                    Island *home    = nullptr;
+                    int     holders = 0;
+                    for (size_t i = first; i < islands[layer_id].size(); ++i)
+                        if (islands[layer_id][i].bbox.inflated(SCALED_EPSILON).contains(box) && holders++ == 0)
+                            home = &islands[layer_id][i];
+                    if (holders > 1) {
+                        home = nullptr;
+                        for (size_t i = first; i < islands[layer_id].size() && home == nullptr; ++i)
+                            if (islands[layer_id][i].bbox.inflated(SCALED_EPSILON).contains(box) &&
+                                !intersection_ex(piece, to_polygons(islands[layer_id][i].shape)).empty())
+                                home = &islands[layer_id][i];
+                    }
+                    if (home == nullptr)
+                        continue;
+                    if (is_candidate(layer_id, region_id)) {
+                        home->candidates.emplace_back(region_id, surface_idx);
+                        home->candidate.emplace_back(piece);
+                    } else {
+                        const int owner = ranges_here.owner[region_id];
+                        auto      it    = std::find_if(home->owners.begin(), home->owners.end(), [owner](const auto &o) { return o.first == owner; });
+                        if (it == home->owners.end())
+                            home->owners.emplace_back(owner, ExPolygons{ piece });
+                        else
+                            it->second.emplace_back(piece);
+                    }
+                }
+                const float probe = scaled<float>(0.01);
+                for (size_t i = first; i < islands[layer_id].size(); ++i) {
+                    Island &island   = islands[layer_id][i];
+                    island.candidate = union_ex(island.candidate);
+                    for (auto &[owner, area] : island.owners) {
+                        area = union_ex(area);
+                        if (!island.candidate.empty()) {
+                            const double touching = Slic3r::area(intersection_ex(offset_ex(area, probe), island.candidate));
+                            if (touching > 0.)
+                                island.borders.emplace_back(owner, touching / probe * SCALING_FACTOR);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Islands are numbered across all layers; links join them between consecutive layers where they overlap, and
+    // carry the contact of a part's area in one with the candidate area in the other.
+    std::vector<size_t> first_island(num_layers + 1, 0);
+    for (int layer_id = 0; layer_id < num_layers; ++layer_id)
+        first_island[layer_id + 1] = first_island[layer_id] + islands[layer_id].size();
+    struct Contact { size_t island; int owner; double mm2; int layer; double border; };
+    std::vector<std::vector<std::pair<size_t, size_t>>> links(num_layers);
+    std::vector<std::vector<Contact>>                   contacts(num_layers);
+    tbb::parallel_for(tbb::blocked_range<int>(0, num_layers), [&](const tbb::blocked_range<int> &range) {
+        for (int layer_id = range.begin(); layer_id < range.end(); ++layer_id) {
+            throw_on_cancel();
+            const double height = print_object.get_layer(layer_id)->height;
+            for (size_t i = 0; i < islands[layer_id].size(); ++i) {
+                const Island &island = islands[layer_id][i];
+                for (const auto &[owner, border] : island.borders)
+                    contacts[layer_id].push_back({ first_island[layer_id] + i, owner, border * height, layer_id, border });
+            }
+            if (layer_id + 1 == num_layers)
+                continue;
+            for (size_t i = 0; i < islands[layer_id].size(); ++i) {
+                const Island &below = islands[layer_id][i];
+                for (size_t j = 0; j < islands[layer_id + 1].size(); ++j) {
+                    const Island &above = islands[layer_id + 1][j];
+                    if (below.filament != above.filament || !below.bbox.overlap(above.bbox) ||
+                        intersection_ex(below.shape, to_polygons(above.shape)).empty())
+                        continue;
+                    const size_t a = first_island[layer_id] + i;
+                    links[layer_id].emplace_back(a, first_island[layer_id + 1] + j);
+                    auto overlap = [&](const ExPolygons &candidate, const std::vector<std::pair<int, ExPolygons>> &owners) {
+                        if (!candidate.empty())
+                            for (const auto &[owner, area] : owners) {
+                                const double mm2 = Slic3r::area(intersection_ex(candidate, area)) * SCALING_FACTOR * SCALING_FACTOR;
+                                if (mm2 > 0.)
+                                    contacts[layer_id].push_back({ a, owner, mm2, layer_id, 0. });
+                            }
+                    };
+                    overlap(below.candidate, above.owners);
+                    overlap(above.candidate, below.owners);
+                }
+            }
+        }
+    });
+
+    std::vector<size_t> set_of(first_island.back());
+    std::iota(set_of.begin(), set_of.end(), size_t(0));
+    auto find = [&set_of](size_t i) {
+        while (set_of[i] != i)
+            i = set_of[i] = set_of[set_of[i]];
+        return i;
+    };
+    for (const auto &layer_links : links)
+        for (const auto &[a, b] : layer_links)
+            set_of[find(a)] = find(b);
+
+    // Each connected set's parts by contact, ties to the part that reaches the set lowest, then with the longer
+    // border there, then the lower region number.
+    struct Score { double contact { 0. }; int lowest { std::numeric_limits<int>::max() }; double border { 0. }; };
+    std::map<size_t, std::map<int, Score>> scores;
+    std::set<size_t>                       with_candidate;
+    for (int layer_id = 0; layer_id < num_layers; ++layer_id)
+        for (size_t i = 0; i < islands[layer_id].size(); ++i)
+            if (!islands[layer_id][i].candidates.empty())
+                with_candidate.insert(find(first_island[layer_id] + i));
+    for (int layer_id = 0; layer_id < num_layers; ++layer_id)
+        for (const Contact &contact : contacts[layer_id]) {
+            const size_t set = find(contact.island);
+            if (!with_candidate.count(set))
+                continue;
+            Score &score = scores[set][contact.owner];
+            score.contact += contact.mm2;
+            if (contact.layer < score.lowest) {
+                score.lowest = contact.layer;
+                score.border = contact.border;
+            } else if (contact.layer == score.lowest)
+                score.border += contact.border;
+        }
+    // A part's own region in the first layer range that has it: what decides whether parts' walls go together.
+    std::vector<int> base_region(parts.size(), -1);
+    for (const RangeRegions &range : ranges)
+        for (int owner = 0; owner < int(parts.size()); ++owner)
+            if (auto it = range.target.find({ owner, Chain() }); base_region[owner] < 0 && it != range.target.end())
+                base_region[owner] = it->second;
+    const Print &print = *print_object.print();
+    auto better = [&base_region](const std::pair<int, Score> &a, const std::pair<int, Score> &b) {
+        if (a.second.contact != b.second.contact)
+            return a.second.contact > b.second.contact;
+        if (a.second.lowest != b.second.lowest)
+            return a.second.lowest < b.second.lowest;
+        if (a.second.border != b.second.border)
+            return a.second.border > b.second.border;
+        return base_region[a.first] < base_region[b.first];
+    };
+    std::map<size_t, int> winner;
+    for (const auto &[set, by_owner] : scores) {
+        std::vector<std::pair<int, Score>> owners(by_owner.begin(), by_owner.end());
+        std::vector<int>                   group(owners.size());
+        std::vector<double>                group_contact(owners.size(), 0.);
+        for (size_t i = 0; i < owners.size(); ++i) {
+            group[i] = int(i);
+            for (size_t j = 0; j < i; ++j)
+                if (base_region[owners[i].first] >= 0 && base_region[owners[j].first] >= 0 &&
+                    Layer::is_perimeter_compatible(print, print_object.printing_region(base_region[owners[i].first]),
+                                                   print_object.printing_region(base_region[owners[j].first]))) {
+                    group[i] = group[j];
+                    break;
+                }
+            group_contact[group[i]] += owners[i].second.contact;
+        }
+        size_t best = 0;
+        for (size_t i = 1; i < owners.size(); ++i) {
+            const double a = group_contact[group[i]], b = group_contact[group[best]];
+            if (a > b || (a == b && better(owners[i], owners[best])))
+                best = i;
+        }
+        for (size_t i = 0; i < owners.size(); ++i)
+            if (group[i] == group[best] && better(owners[i], owners[best]))
+                best = i;
+        winner[set] = owners[best].first;
+    }
+    if (winner.empty())
+        return;
+
+    // A candidate piece goes to the winning part's region under the same modifiers, or else to its own region. A
+    // height range the part doesn't reach has no region of it; then its region in the nearest range that has one.
+    auto target_region = [&ranges](size_t range_idx, int owner, const std::vector<Chain> &chains) {
+        auto in = [owner, &chains](const RangeRegions &range) {
+            for (const Chain &chain : chains)
+                if (auto it = range.target.find({ owner, chain }); it != range.target.end())
+                    return it->second;
+            auto it = range.target.find({ owner, Chain() });
+            return it == range.target.end() ? -1 : it->second;
+        };
+        for (size_t dist = 0; dist < ranges.size(); ++dist) {
+            if (dist <= range_idx)
+                if (const int region_id = in(ranges[range_idx - dist]); region_id >= 0)
+                    return region_id;
+            if (range_idx + dist < ranges.size())
+                if (const int region_id = in(ranges[range_idx + dist]); region_id >= 0)
+                    return region_id;
+        }
+        return -1;
+    };
+    tbb::parallel_for(tbb::blocked_range<int>(0, num_layers), [&](const tbb::blocked_range<int> &range) {
+        for (int layer_id = range.begin(); layer_id < range.end(); ++layer_id) {
+            throw_on_cancel();
+            Layer                  &layer = *print_object.get_layer(layer_id);
+            const RangeRegions     &here  = ranges[range_of_layer[layer_id]];
+            std::vector<std::vector<size_t>> removed(num_regions);
+            std::vector<ExPolygons>          added(num_regions);
+            for (size_t i = 0; i < islands[layer_id].size(); ++i) {
+                const Island &island = islands[layer_id][i];
+                if (island.candidates.empty())
+                    continue;
+                auto it = winner.find(find(first_island[layer_id] + i));
+                if (it == winner.end())
+                    continue;
+                for (const auto &[region_id, surface_idx] : island.candidates) {
+                    const int target = target_region(range_of_layer[layer_id], it->second, here.chains[region_id]);
+                    if (target < 0)
+                        continue;
+                    removed[region_id].emplace_back(surface_idx);
+                    added[target].emplace_back(layer.get_region(region_id)->slices.surfaces[surface_idx].expolygon);
+                }
+            }
+            for (int region_id = 0; region_id < num_regions; ++region_id) {
+                if (removed[region_id].empty() && added[region_id].empty())
+                    continue;
+                LayerRegion &layerm = *layer.get_region(region_id);
+                std::sort(removed[region_id].begin(), removed[region_id].end());
+                ExPolygons kept;
+                for (size_t i = 0; i < layerm.slices.surfaces.size(); ++i)
+                    if (!std::binary_search(removed[region_id].begin(), removed[region_id].end(), i))
+                        kept.emplace_back(std::move(layerm.slices.surfaces[i].expolygon));
+                if (!added[region_id].empty()) {
+                    append(kept, std::move(added[region_id]));
+                    kept = closing_ex(kept, scaled<float>(10. * EPSILON));
+                }
+                layerm.slices.set(std::move(kept), stInternal);
+            }
+        }
+    });
+}
+
 template<typename ThrowOnCancel>
 static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_cancel)
 {
@@ -1549,6 +1911,9 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                     layer.get_region(region_id)->slices.set(std::move(by_region[region_id].expolygons), stInternal);
             }
         });
+
+    if (print_object.config().paint_parts_take_over.value)
+        take_over_painted_areas(print_object, throw_on_cancel);
 }
 
 // Returns whether any geometry moved to a fuzzy skin region, which is what makes an object print

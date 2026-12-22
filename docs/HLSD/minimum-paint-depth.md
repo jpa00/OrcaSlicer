@@ -217,6 +217,117 @@ the filament: a speck of a part's filament at its boundary with another part, sa
 prints in the other part's filament and settings. Neither choice suits every model, hence the setting. Only areas
 that would print nothing move, so the colors of everything that prints stay as they are.
 
+## Parts taking over paint of their filament
+
+A painted area prints with its part's settings; only its filament changes. Where a part of that filament has
+other settings, the two print apart. Orca generates walls together only for regions whose wall settings match
+(`Layer::is_perimeter_compatible`: wall loops, wall speeds, line widths and so on). On the Globe test project's
+assemblies, the water parts have 500 walls at 25 mm/s, flow 1.15 and a surface that counts as painted. Water
+painted on the land parts, and the water's depth into the land, print with the land's settings. Wherever the two
+meet they get separate walls, and the printer travels between small pieces of water.
+
+`paint_parts_take_over` (an object setting, off by default) gives such paint to the part. A painted area of
+filament E that is connected to a part of filament E prints in that part's region, with all its settings
+(walls, speeds, flow, infill, shells). No area changes its filament. On the Globe's plate 10 (all Corners), the
+water walls printed with land settings go from 868 mm to none, and the separate water outer walls from 7780 to
+5998.
+
+### What is connected
+
+Connections are counted in 3D, per filament:
+
+- **Islands:** in each layer, the islands of E are the union of all regions whose wall filament is E.
+- **Links:** an island is linked to the islands of E that it overlaps in the layers directly above and below.
+- **Taken over:** a set of linked islands that holds area of a part of E is taken over by that part, on every
+  layer, including layers where the part has no slice of its own.
+
+If the take-over were decided per layer, an area's settings would change from layer to layer in complex shapes.
+With `interface_shells` (on in the Globe project), each change would also add solid shells, since a region's top
+and bottom surfaces are then found against the same region in the next layer. A whole connected set changes
+region at once, so the take-over adds no such boundaries and removes those between the painted area and the part.
+
+Not affected:
+
+- areas of another object;
+- paint of E connected to no part of E;
+- paint already in a part's region: a part painted with E whose settings match the part of E shares its region.
+  Parts with identical settings share one region and count as one part.
+
+### Several parts of the filament
+
+A connected set can reach several parts of E with different settings, such as water parts with different flows.
+The set is not split; it goes to one part:
+
+1. **Groups:** parts whose regions `Layer::is_perimeter_compatible` accepts with each other have their walls
+   generated together anyway, so they form one group, and their contact counts together.
+2. **Contact:** each part's contact with the painted area of the set is approximated in 3D, in mm². It is the
+   border they share within each layer times the layer height, plus their overlap between consecutive layers.
+3. **Owner:** the group with the most contact takes the set, and within the group, the part with the most contact.
+   Its walls merge with those of the group's other parts.
+4. **Ties:** ties go to the part that reaches the set at the lowest layer, then the longer border there, then the
+   lower region number, so the result is reproducible.
+
+### Modifiers and height ranges
+
+Orca makes a region for each part a modifier overlaps, with the part's settings plus the modifier's. A painted
+area under a modifier goes to the part's region under the same modifiers where that exists. Where the modifier
+doesn't reach the part, the area goes to the part's own region, so the modifier no longer applies there: the
+take-over makes the area the part's.
+
+Height ranges have a region set each, and a part has regions only in the ranges it reaches. The part's region is
+looked up in the area's range, and else in the nearest range that has one.
+
+### The pass
+
+`take_over_painted_areas` runs at the end of `apply_mm_segmentation`, after the per-layer loop has written the
+layers' region slices. By then, `paint_keep_within_part`, the depth of parts whose surface counts as painted, the
+slit closing for those parts and `paint_unprintable_areas` have settled every area's filament; this pass only
+changes regions.
+
+1. **Regions:** for each layer range, the part each region belongs to, and the painted regions that belong to no
+   part. Only filaments with both kinds of region take part, so most objects return here.
+2. **Islands (parallel per layer):** for each such filament, its islands with their bounding boxes, the painted
+   pieces in each, each part's area in it, and the length of each part's border with the painted area.
+3. **Links (parallel per layer):** overlap tests between the islands of consecutive layers with a bounding box
+   prefilter, with the overlap between one island's painted area and the other's part areas as contact. A
+   union-find over all layers then gives the connected sets.
+4. **Owners:** the owner of each set with painted area, by the rules above.
+5. **Move (parallel per layer):** each painted piece of such a set moves to the owner's region.
+
+On the Globe's plate 10, its cost is lost in the run-to-run variation of the slicing time (about 90 s).
+
+### Interactions
+
+- **`paint_keep_within_part`:** this decides which filament prints where; the take-over then only gives a part's
+  settings to paint of its filament next to it.
+- **Parts whose surface counts as painted:** the depth of a water part's filament into the land below is taken
+  over as well, so it prints with the water's settings.
+- **`paint_unprintable_areas`:** areas it gave to a filament are taken over like any other paint of it.
+- **Small feature clustering:** runs on the object's slices before segmentation, and is unaffected.
+- **Printing:** the area prints with the part's settings, which for the Globe water means concentric 500-wall
+  fill at 25 mm/s.
+
+### Setting
+
+`paint_parts_take_over`, "Parts take over connected paint of their color", is a `PrintObjectConfig` bool, off by
+default. It is in the Multimaterial tab's Advanced group and in the object list, and changing it invalidates
+`posSlice`. It works with either wall generator. A per-part setting would let only some parts of a filament take
+over, but the object setting covers the cases seen so far.
+
+### Tests
+
+Unit tests in `test_multimaterial_segmentation.cpp` use a block in filament 1 standing on parts of filament 2
+with other settings. The block's side above the parts is painted with filament 2, so the strip it paints is
+connected to them across layers only. The tests cover:
+
+- **Connected and unconnected paint:** the strip takes the part's settings on every layer. A strip on the far side,
+  connected to nothing of its filament, keeps the block's settings. No filament's area changes on any layer.
+- **Several parts:** the part with the most contact takes the whole strip, and compatible parts count together.
+- **Separate objects:** a part of another object takes nothing.
+- **Modifiers:** a modifier that reaches the part, and one that doesn't.
+- **Height ranges:** one that the part reaches, and one that it doesn't.
+- **Surface counts as painted:** the depth of a covering part into the block below is taken over.
+
 ## Per-filament overrides
 
 `filament_minimum_paint_depth` holds one value per filament; a negative value means no override. It is a

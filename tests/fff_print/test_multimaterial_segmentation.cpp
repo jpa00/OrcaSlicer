@@ -673,3 +673,234 @@ TEST_CASE("Unprintable color areas cross into a neighbouring part only when allo
     } else
         CHECK_THAT(sliver_mm2, WithinAbs(0.03, 0.005));
 }
+
+namespace {
+
+// A part of filament 2 below the block of block_on_water, over y0 .. y1, with settings of its own.
+struct Water
+{
+    double                                           y0, y1;
+    std::vector<std::pair<std::string, std::string>> config;
+};
+
+// A 10 x 10 x 3 mm block in filament 1 at x 0 .. 10, z 1 .. 4, standing on 4 x (y1 - y0) x 1 mm parts of filament 2
+// at x 8 .. 12, z 0 .. 1. The block's side x = 10 is painted with filament 2 and, with paint_far_side, its side
+// x = 0 too. With a paint depth of 1 mm, that paint is a strip x 9 .. 10 over the block's height, whose lowest layer
+// lies on the parts below: the strip is connected to them across layers only.
+ModelObject *block_on_water(Model &model, const std::vector<Water> &waters, bool paint_far_side = false)
+{
+    ModelObject *object     = model.add_object();
+    object->name            = "block_on_water";
+    TriangleMesh block_mesh = make_cube(10., 10., 3.);
+    block_mesh.translate(0.f, 0.f, 1.f);
+    ModelVolume *block = object->add_volume(std::move(block_mesh));
+    for (const Water &water : waters) {
+        TriangleMesh mesh = make_cube(4., water.y1 - water.y0, 1.);
+        mesh.translate(8.f, float(water.y0), 0.f);
+        ModelVolume       *volume = object->add_volume(std::move(mesh));
+        DynamicPrintConfig config;
+        config.set_deserialize_strict("extruder", "2");
+        for (const auto &[key, value] : water.config)
+            config.set_deserialize_strict(key, value);
+        volume->config.apply(config);
+    }
+    const indexed_triangle_set &its = block->mesh().its;
+    TriangleSelector            selector(block->mesh());
+    for (size_t facet_idx = 0; facet_idx < its.indices.size(); ++facet_idx) {
+        const float nx = its_face_normal(its, int(facet_idx)).x();
+        if (nx > 0.99f || (paint_far_side && nx < -0.99f))
+            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder2);
+    }
+    REQUIRE(block->mmu_segmentation_facets.set(selector));
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->ensure_on_bed();
+    return object;
+}
+
+// Area in mm2 of the filament's slices at x0 .. x1 from the layer's minimum x, in the regions that `pick` accepts.
+double area_where(const Layer &layer, int filament, double x0, double x1, const std::function<bool(const PrintRegionConfig &)> &pick)
+{
+    const BoundingBox bbox = get_extents(layer.lslices);
+    const Polygon     box({ { bbox.min.x() + scaled<coord_t>(x0), bbox.min.y() - scaled<coord_t>(1.) },
+                            { bbox.min.x() + scaled<coord_t>(x1), bbox.min.y() - scaled<coord_t>(1.) },
+                            { bbox.min.x() + scaled<coord_t>(x1), bbox.max.y() + scaled<coord_t>(1.) },
+                            { bbox.min.x() + scaled<coord_t>(x0), bbox.max.y() + scaled<coord_t>(1.) } });
+    ExPolygons        picked;
+    for (const LayerRegion *region : layer.regions())
+        if (region->region().config().outer_wall_filament_id.value == filament && pick(region->region().config()))
+            for (const Surface &surface : region->slices.surfaces)
+                picked.emplace_back(surface.expolygon);
+    return area(intersection_ex(union_ex(picked), ExPolygon(box))) * SCALING_FACTOR * SCALING_FACTOR;
+}
+
+auto with_wall_loops(int loops)
+{
+    return [loops](const PrintRegionConfig &config) { return config.wall_loops.value == loops; };
+}
+
+auto with_wall_loops_and_density(int loops, double density)
+{
+    return [loops, density](const PrintRegionConfig &config) {
+        return config.wall_loops.value == loops && std::abs(config.sparse_infill_density.value - density) < 0.5;
+    };
+}
+
+const PrintObject &slice_take_over(Print &print, Model &model, bool take_over, const std::vector<std::pair<std::string, std::string>> &extra = {})
+{
+    std::vector<std::pair<std::string, std::string>> config = { { "paint_parts_take_over", take_over ? "1" : "0" } };
+    append(config, extra);
+    print.apply(model, painted_cube_config(1., config));
+    print.set_status_silent();
+    print.process();
+    return *print.objects().front();
+}
+
+} // namespace
+
+TEST_CASE("Paint connected to a part of its filament prints with that part's settings", "[MultiMaterialSegmentation]")
+{
+    // The strip on side x = 10 is connected to the part below it, with 5 walls against the block's 2; the strip on
+    // side x = 0 is connected to nothing of filament 2.
+    Print off_print, on_print;
+    Model off_model, on_model;
+    block_on_water(off_model, { { 0., 10., { { "wall_loops", "5" } } } }, true);
+    block_on_water(on_model, { { 0., 10., { { "wall_loops", "5" } } } }, true);
+    const PrintObject &off = slice_take_over(off_print, off_model, false);
+    const PrintObject &on  = slice_take_over(on_print, on_model, true);
+    REQUIRE(off.layers().size() == on.layers().size());
+
+    size_t strip_layers = 0;
+    for (size_t layer_idx = 0; layer_idx < on.layers().size(); ++layer_idx) {
+        const Layer &off_layer = *off.layers()[layer_idx];
+        const Layer &on_layer  = *on.layers()[layer_idx];
+        CAPTURE(on_layer.print_z);
+        // No area changes its filament.
+        for (int filament = 1; filament <= 2; ++filament)
+            CHECK_THAT(area(painted_area(on_layer, filament)) * SCALING_FACTOR * SCALING_FACTOR,
+                       WithinAbs(area(painted_area(off_layer, filament)) * SCALING_FACTOR * SCALING_FACTOR, 0.01));
+        if (on_layer.print_z < 1.1)
+            continue; // The part below.
+        // The premise: without the option the strip prints with the block's walls.
+        if (off_layer.print_z > 1.3 && off_layer.print_z < 3.7) {
+            ++strip_layers;
+            CHECK(area_where(off_layer, 2, 8.5, 10., with_wall_loops(2)) > 5.);
+        }
+        CHECK(area_where(on_layer, 2, 8.5, 10., with_wall_loops(2)) < 0.01);
+        CHECK(area_where(on_layer, 2, 8.5, 10., with_wall_loops(5)) >= area_where(off_layer, 2, 8.5, 10., with_wall_loops(2)) - 0.01);
+        // The strip connected to nothing of its filament keeps the block's settings.
+        CHECK_THAT(area_where(on_layer, 2, 0., 1.5, with_wall_loops(2)), WithinAbs(area_where(off_layer, 2, 0., 1.5, with_wall_loops(2)), 0.01));
+    }
+    CHECK(strip_layers > 5);
+}
+
+TEST_CASE("Paint connected to several parts of its filament goes whole to the part with the most contact", "[MultiMaterialSegmentation]")
+{
+    // Three parts below the strip, touching it over 4, 2 and 3 mm of its length. Different wall loops keep their
+    // walls apart, and the first takes the strip. Parts whose walls go together count together: the last two, with
+    // the same walls and a different infill density, have 5 mm together, and the last takes the strip.
+    const bool compatible = GENERATE(false, true);
+    CAPTURE(compatible);
+    std::vector<Water> waters = { { 0., 4., { { "wall_loops", "5" } } },
+                                  { 4.5, 6.5, { { "wall_loops", "4" }, { "sparse_infill_density", "50%" } } },
+                                  { 7., 10., { { "wall_loops", compatible ? "4" : "3" } } } };
+    Print              print;
+    Model              model;
+    block_on_water(model, waters);
+    const PrintObject &object = slice_take_over(print, model, true);
+    const Layer       *layer  = layer_at(object, 2.6);
+    REQUIRE(layer != nullptr);
+    const std::function<bool(const PrintRegionConfig &)> winner = compatible ? std::function<bool(const PrintRegionConfig &)>(with_wall_loops_and_density(4, 15.)) :
+                                                                               std::function<bool(const PrintRegionConfig &)>(with_wall_loops(5));
+    CHECK(area_where(*layer, 2, 8.5, 10., winner) > 5.);
+    CHECK(area_where(*layer, 2, 8.5, 10., [&winner](const PrintRegionConfig &config) { return !winner(config); }) < 0.01);
+}
+
+TEST_CASE("Paint is never taken over by a part of another object", "[MultiMaterialSegmentation]")
+{
+    // The block's strip, and next to it a separate object of filament 2 with 5 walls.
+    Print        print;
+    Model        model;
+    block_on_water(model, {});
+    ModelObject *water = model.add_object();
+    water->name        = "water";
+    water->add_volume(make_cube(2., 10., 4.))->config.set("extruder", 2);
+    water->config.set("wall_loops", 5);
+    water->add_instance()->set_offset(Vec3d(110., 100., 0.));
+    water->ensure_on_bed();
+    slice_take_over(print, model, true);
+    const PrintObject &object = *print.objects().front();
+    REQUIRE(object.model_object()->name == "block_on_water");
+    const Layer *layer = layer_at(object, 2.6);
+    REQUIRE(layer != nullptr);
+    CHECK(area_where(*layer, 2, 8.5, 10., with_wall_loops(2)) > 5.);
+}
+
+TEST_CASE("Paint taken over under a modifier takes the part's settings under that modifier where it has them", "[MultiMaterialSegmentation]")
+{
+    // A modifier with 40% infill over the strip. Reaching the part below, it gives the part a region under it, which
+    // takes the strip; above the part only, the part has none, and its own region takes the strip.
+    const bool reaches_part = GENERATE(false, true);
+    CAPTURE(reaches_part);
+    Print        print;
+    Model        model;
+    ModelObject *object   = block_on_water(model, { { 0., 10., { { "wall_loops", "5" } } } });
+    TriangleMesh modifier = make_cube(5., 12., reaches_part ? 5. : 3.5);
+    modifier.translate(7.f, -1.f, reaches_part ? 0.f : 1.5f);
+    DynamicPrintConfig modifier_config;
+    modifier_config.set_deserialize_strict("sparse_infill_density", "40%");
+    object->add_volume(std::move(modifier), ModelVolumeType::PARAMETER_MODIFIER)->config.apply(modifier_config);
+    object->ensure_on_bed();
+    slice_take_over(print, model, true);
+    const Layer *layer = layer_at(*print.objects().front(), 2.6);
+    REQUIRE(layer != nullptr);
+    CHECK(area_where(*layer, 2, 8.5, 10., with_wall_loops_and_density(5, reaches_part ? 40. : 15.)) > 5.);
+    CHECK(area_where(*layer, 2, 8.5, 10., with_wall_loops(2)) < 0.01);
+}
+
+TEST_CASE("Paint taken over in a height range takes the part's settings of that range", "[MultiMaterialSegmentation]")
+{
+    // A height range with 40% infill from z 0.6, which the part below reaches, or from z 2, which it doesn't: then
+    // the part's region of the nearest range takes the strip in it.
+    const double range_min = GENERATE(0.6, 2.);
+    CAPTURE(range_min);
+    Print              print;
+    Model              model;
+    ModelObject       *object = block_on_water(model, { { 0., 10., { { "wall_loops", "5" } } } });
+    DynamicPrintConfig range;
+    range.set_deserialize_strict("layer_height", "0.2");
+    range.set_deserialize_strict("sparse_infill_density", "40%");
+    object->layer_config_ranges[{ range_min, 4. }].assign_config(std::move(range));
+    slice_take_over(print, model, true);
+    const Layer *layer = layer_at(*print.objects().front(), 2.6);
+    REQUIRE(layer != nullptr);
+    CHECK(area_where(*layer, 2, 8.5, 10., with_wall_loops_and_density(5, range_min < 1. ? 40. : 15.)) > 5.);
+    CHECK(area_where(*layer, 2, 8.5, 10., with_wall_loops(2)) < 0.01);
+}
+
+TEST_CASE("The depth of a part whose surface counts as painted is taken over by that part", "[MultiMaterialSegmentation]")
+{
+    // A 10 x 10 x 0.4 mm part of filament 2 with 5 walls on top of a 10 x 10 x 3 mm block. Its surface counts as
+    // painted, so with a depth of 1 mm its filament reaches from its top 0.6 mm into the block below, z 2.4 .. 3,
+    // printed with the block's settings unless taken over.
+    const bool take_over = GENERATE(false, true);
+    CAPTURE(take_over);
+    Print        print;
+    Model        model;
+    ModelObject *object = model.add_object();
+    object->name        = "water_on_block";
+    object->add_volume(make_cube(10., 10., 3.));
+    TriangleMesh water_mesh = make_cube(10., 10., 0.4);
+    water_mesh.translate(0.f, 0.f, 3.f);
+    DynamicPrintConfig water_config;
+    water_config.set_deserialize_strict("extruder", "2");
+    water_config.set_deserialize_strict("wall_loops", "5");
+    water_config.set_deserialize_strict("paint_depth_part_surface", "1");
+    object->add_volume(std::move(water_mesh))->config.apply(water_config);
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->ensure_on_bed();
+    slice_take_over(print, model, take_over);
+    const Layer *layer = layer_at(*print.objects().front(), 2.8);
+    REQUIRE(layer != nullptr);
+    CHECK(area_where(*layer, 2, 0., 10., with_wall_loops(take_over ? 5 : 2)) > 30.);
+    CHECK(area_where(*layer, 2, 0., 10., with_wall_loops(take_over ? 2 : 5)) < 0.01);
+}

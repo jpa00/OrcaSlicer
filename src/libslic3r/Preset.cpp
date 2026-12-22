@@ -1496,6 +1496,7 @@ static std::vector<std::string> s_Preset_print_options{
     "paint_keep_within_part",
     "paint_unprintable_areas",
     "paint_unprintable_areas_cross_parts",
+    "paint_parts_take_over",
     "small_area_infill_flow_compensation",
     "small_area_infill_flow_compensation_model",
     "enable_wrapping_detection",

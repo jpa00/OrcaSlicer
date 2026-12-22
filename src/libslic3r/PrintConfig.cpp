@@ -5206,6 +5206,17 @@ void PrintConfigDef::init_fff_params()
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def           = this->add("paint_parts_take_over", coBool);
+    def->label    = L("Parts take over connected paint of their color");
+    def->tooltip  = L("Paint prints with the settings of the part it is painted on, so where it meets a part of the "
+                    "same filament with other settings, the two get separate walls and print apart. With this, paint "
+                    "of a filament that is connected to a part of that filament, within the object and across layers, "
+                    "prints with that part's settings instead. Where it is connected to several such parts, the part "
+                    "with the most contact takes it all. No area changes its color.");
+    def->category = L("Advanced");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def           = this->add("paint_depth_part_surface", coBool);
     def->label    = L("Surface counts as painted");
     def->tooltip  = L("The outer surface of this part counts as painted with the part's filament, as if painted with "

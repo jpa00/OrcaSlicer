@@ -1326,6 +1326,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                paint_keep_within_part))
     ((ConfigOptionEnum<PaintUnprintableAreas>, paint_unprintable_areas))
     ((ConfigOptionBool,                paint_unprintable_areas_cross_parts))
+    ((ConfigOptionBool,                paint_parts_take_over))
     ((ConfigOptionFloat,               raft_contact_distance))
     ((ConfigOptionFloat,               raft_expansion))
     ((ConfigOptionPercent,             raft_first_layer_density))
