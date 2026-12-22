@@ -1267,7 +1267,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
 
     bool have_arachne = config->opt_enum<PerimeterGeneratorType>("wall_generator") == PerimeterGeneratorType::Arachne;
     for (auto el : {"wall_transition_length", "wall_transition_filter_deviation", "wall_transition_angle", "min_feature_size", "min_length_factor",
-        "min_bead_width", "small_feature_clustering", "wall_distribution_count", "initial_layer_min_bead_width", "wall_maximum_resolution", "wall_maximum_deviation"})
+        "min_bead_width", "small_feature_clustering", "paint_unprintable_areas", "paint_unprintable_areas_cross_parts", "wall_distribution_count", "initial_layer_min_bead_width", "wall_maximum_resolution", "wall_maximum_deviation"})
         toggle_line(el, have_arachne, -1, _L("Select the Arachne wall generator to use this setting."));
     toggle_field("detect_thin_wall", !have_arachne, -1, _L("Thin wall detection is unavailable with the Arachne wall generator."));
 
@@ -1342,6 +1342,9 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     const wxString beam_interlocking_reason = _L("Enable beam interlocking to use this setting.");
     toggle_line("mmu_segmented_region_interlocking_depth", !use_beam_interlocking, -1, _L("Disable beam interlocking to edit segmented region interlocking depth."));
     toggle_field("minimum_paint_depth_bias", config->opt_float("minimum_paint_depth") > 0.);
+    toggle_field("paint_unprintable_areas_cross_parts",
+                 config->opt_enum<PaintUnprintableAreas>("paint_unprintable_areas") != PaintUnprintableAreas::Off &&
+                     config->opt_bool("paint_keep_within_part"));
     toggle_line("interlocking_beam_width", use_beam_interlocking, -1, beam_interlocking_reason);
     toggle_line("interlocking_orientation", use_beam_interlocking, -1, beam_interlocking_reason);
     toggle_line("interlocking_beam_layer_count", use_beam_interlocking, -1, beam_interlocking_reason);

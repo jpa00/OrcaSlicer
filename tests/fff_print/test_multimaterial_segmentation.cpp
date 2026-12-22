@@ -11,6 +11,7 @@
 
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
@@ -567,4 +568,108 @@ TEST_CASE("Outer shell thickness uses the smallest layer height and the shell th
     region.top_shell_layers.value    = 0;
     region.top_shell_thickness.value = 2.;
     CHECK_THAT(min_outer_shell_thickness(region, object, print, 0.2), WithinAbs(0., 1e-9));
+}
+
+TEST_CASE("Unprintable color areas go to one filament where paint cuts a printable peak into specks", "[MultiMaterialSegmentation]")
+{
+    // A 0.3 x 0.3 mm pillar on a 5 x 5 x 1 mm base. Its sides facing +x and -y are painted with filament 2, -x with
+    // filament 3, and +y keeps the object's filament 1, so every layer of the pillar is cut into four wedges of about
+    // 0.0225 mm2: each too small for the Arachne wall generator (a quarter of the outer wall spacing squared, about
+    // 0.04 mm2), the 0.09 mm2 whole not. The modes pick filament 2 (the largest area, two wedges), 1 or 3.
+    const auto [mode, expected] = GENERATE(table<std::string, int>(
+        { { "off", 0 }, { "largest_area", 2 }, { "filament_order", 1 }, { "reverse_filament_order", 3 } }));
+    CAPTURE(mode);
+
+    DynamicPrintConfig config = Test::multifilament_config(3, {
+        { "layer_height", "0.2" },
+        { "initial_layer_print_height", "0.2" },
+        { "nozzle_diameter", "0.4,0.4,0.4" },
+        { "wall_generator", "arachne" },
+        { "enable_prime_tower", "0" },
+        { "paint_unprintable_areas", mode },
+    });
+    TriangleMesh mesh   = make_cube(5., 5., 1.);
+    TriangleMesh pillar = make_cube(0.3, 0.3, 1.1);
+    pillar.translate(2.35f, 2.35f, 0.9f);
+    mesh.merge(pillar);
+
+    Print print;
+    Model model;
+    Test::init_print({ mesh }, print, model, config);
+    ModelVolume                &volume = *model.objects.front()->volumes.front();
+    const indexed_triangle_set &its    = volume.mesh().its;
+    const float                 min_z  = float(volume.mesh().bounding_box().min.z());
+    TriangleSelector            selector(volume.mesh());
+    for (size_t facet_idx = 0; facet_idx < its.indices.size(); ++facet_idx) {
+        const stl_triangle_vertex_indices &facet = its.indices[facet_idx];
+        if ((its.vertices[facet(0)].z() + its.vertices[facet(1)].z() + its.vertices[facet(2)].z()) / 3.f - min_z < 1.05f)
+            continue; // The base.
+        const Vec3f normal = its_face_normal(its, int(facet_idx));
+        if (normal.x() > 0.99f || normal.y() < -0.99f)
+            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder2);
+        else if (normal.x() < -0.99f)
+            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder3);
+    }
+    REQUIRE(volume.mmu_segmentation_facets.set(selector));
+    print.apply(model, config);
+    print.process();
+
+    const Layer *layer = layer_at(*print.objects().front(), 1.6);
+    REQUIRE(layer != nullptr);
+    size_t perimeters = 0;
+    for (const LayerRegion *region : layer->regions())
+        perimeters += region->perimeters.entities.size();
+    if (expected == 0) {
+        // The premise: the paint cuts the pillar into areas of all three filaments, and none of them prints.
+        for (int filament = 1; filament <= 3; ++filament) {
+            INFO("filament " << filament);
+            CHECK(!painted_area(*layer, filament).empty());
+        }
+        CHECK(perimeters == 0);
+    } else {
+        CHECK_THAT(area(painted_area(*layer, expected)) * SCALING_FACTOR * SCALING_FACTOR, WithinAbs(0.09, 0.01));
+        CHECK(perimeters > 0);
+    }
+}
+
+TEST_CASE("Unprintable color areas cross into a neighbouring part only when allowed", "[MultiMaterialSegmentation]")
+{
+    // Part A, a 4 x 4 x 2 mm block in filament 1, painted with filament 3 on its face x = 0. Part B, a 0.12 x 0.25 mm
+    // sliver in filament 2 against its face x = 4: too small for the Arachne wall generator, so it prints nothing.
+    // Its only printing neighbour is A's filament 1, which part B may not take with paint_keep_within_part, unless
+    // paint_unprintable_areas_cross_parts lets it go to A.
+    const bool cross_parts = GENERATE(false, true);
+    CAPTURE(cross_parts);
+    Print        print;
+    Model        model;
+    ModelObject *object = model.add_object();
+    object->name        = "sliver_on_block";
+    ModelVolume *block  = object->add_volume(make_cube(4., 4., 2.));
+    TriangleMesh sliver = make_cube(0.12, 0.25, 2.);
+    sliver.translate(4.f, 1.875f, 0.f);
+    object->add_volume(std::move(sliver))->config.set("extruder", 2);
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->ensure_on_bed();
+    const indexed_triangle_set &its = block->mesh().its;
+    TriangleSelector            selector(block->mesh());
+    for (size_t facet_idx = 0; facet_idx < its.indices.size(); ++facet_idx)
+        if (its_face_normal(its, int(facet_idx)).x() < -0.99f)
+            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder3);
+    REQUIRE(block->mmu_segmentation_facets.set(selector));
+    print.apply(model, painted_cube_config(0., { { "wall_generator", "arachne" },
+                                                 { "paint_keep_within_part", "1" },
+                                                 { "paint_unprintable_areas", "largest_area" },
+                                                 { "paint_unprintable_areas_cross_parts", cross_parts ? "1" : "0" } }, 3));
+    print.set_status_silent();
+    print.process();
+
+    const Layer *layer = layer_at(*print.objects().front(), 1.);
+    REQUIRE(layer != nullptr);
+    const double sliver_mm2 = area(painted_area(*layer, 2)) * SCALING_FACTOR * SCALING_FACTOR;
+    if (cross_parts) {
+        CHECK(sliver_mm2 < 0.001);
+        CHECK_THAT(area(painted_area(*layer, 1)) * SCALING_FACTOR * SCALING_FACTOR + area(painted_area(*layer, 3)) * SCALING_FACTOR * SCALING_FACTOR,
+                   WithinAbs(16.03, 0.01));
+    } else
+        CHECK_THAT(sliver_mm2, WithinAbs(0.03, 0.005));
 }

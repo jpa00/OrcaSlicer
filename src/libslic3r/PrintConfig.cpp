@@ -382,6 +382,14 @@ static t_config_enum_values s_keys_map_WallSequence {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(WallSequence)
 
+static t_config_enum_values s_keys_map_PaintUnprintableAreas{
+    { "off",                    int(PaintUnprintableAreas::Off) },
+    { "largest_area",           int(PaintUnprintableAreas::LargestArea) },
+    { "filament_order",         int(PaintUnprintableAreas::FilamentOrder) },
+    { "reverse_filament_order", int(PaintUnprintableAreas::ReverseFilamentOrder) },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(PaintUnprintableAreas)
+
 //Orca
 static t_config_enum_values s_keys_map_WallDirection{
     { "ccw",  int(WallDirection::CounterClockwise) },
@@ -5164,6 +5172,39 @@ void PrintConfigDef::init_fff_params()
     def->category = L("Advanced");
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionBool(true));
+
+    def           = this->add("paint_unprintable_areas", coEnum);
+    def->label    = L("Unprintable color areas");
+    def->tooltip  = L("Color painting can cut an island of a layer into areas of different filaments that are each too "
+                    "small or too thin for the Arachne wall generator to print, though it would print the island as a "
+                    "whole: at the peaks of a terrain, or as specks of color along the surface. Such an area prints "
+                    "nothing at all. This gives it to another filament of its island instead: to one that it touches "
+                    "and that prints, or, where nothing of the island prints, the whole island to one of its "
+                    "filaments. \"Largest color area\" picks the filament with the largest area among them, "
+                    "\"Filament order priority\" the one with the lowest number, and \"Reverse filament order "
+                    "priority\" the one with the highest.");
+    def->category = L("Advanced");
+    def->enum_keys_map = &ConfigOptionEnum<PaintUnprintableAreas>::get_enum_values();
+    def->enum_values.push_back("off");
+    def->enum_values.push_back("largest_area");
+    def->enum_values.push_back("filament_order");
+    def->enum_values.push_back("reverse_filament_order");
+    def->enum_labels.push_back(L("Off"));
+    def->enum_labels.push_back(L("Largest color area"));
+    def->enum_labels.push_back(L("Filament order priority"));
+    def->enum_labels.push_back(L("Reverse filament order priority"));
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<PaintUnprintableAreas>(PaintUnprintableAreas::Off));
+
+    def           = this->add("paint_unprintable_areas_cross_parts", coBool);
+    def->label    = L("Unprintable areas cross parts");
+    def->tooltip  = L("With \"Keep paint within its part\", an unprintable color area only goes to a filament that its own "
+                    "part may take, and stays unprinted where there is none: for example a speck of one part's filament "
+                    "between another part and its paint. This lets such an area go to the filament of a neighbouring "
+                    "part as well, in that part's settings.");
+    def->category = L("Advanced");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
 
     def           = this->add("paint_depth_part_surface", coBool);
     def->label    = L("Surface counts as painted");

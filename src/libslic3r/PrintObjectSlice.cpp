@@ -1082,6 +1082,192 @@ static bool prints_nothing(const ExPolygon &island, const Flow &flow, float min_
     return true;
 }
 
+// paint_unprintable_areas: color painting can cut an island of a layer into areas of different filaments that the wall
+// generator prints nothing of, each on its own (see prints_nothing), though it would print the island as a whole. Such
+// an area goes to another filament of its island: to one that prints and that it touches, directly or through other
+// such areas, or where nothing of the island prints, the whole island to one of its own filaments. The mode decides
+// among several. Regions with the same wall filament are printed together, so an area is all of one filament that
+// touches. It moves to its part's region of the new filament; with paint_keep_within_part, only where that filament may
+// take area from the part, unless cross_parts lets it go to the region of a neighbouring part that has the filament.
+// regions are the layer's regions by print object region id.
+template<typename MayTake>
+static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegions::LayerRangeRegions &layer_range,
+                                      const std::vector<ExPolygons *> &regions, const PaintUnprintableAreas mode,
+                                      const float min_feature, const MayTake &may_take, const bool cross_parts)
+{
+    const int           num_regions = int(regions.size());
+    std::vector<int>    filament(num_regions, -1);
+    std::map<int, Flow> flow_of;
+    for (int region_id = 0; region_id < num_regions; ++region_id) {
+        if (regions[region_id]->empty())
+            continue;
+        const LayerRegion &layerm = *layer.get_region(region_id);
+        filament[region_id]       = int(layerm.region().config().outer_wall_filament_id.value);
+        flow_of.emplace(filament[region_id], layerm.flow(frExternalPerimeter));
+    }
+    if (flow_of.size() < 2)
+        return;
+    // The region of each part for each filament: the part's own, and those of the filaments painted on it. Parts with
+    // identical settings share a region, and a painted region can be the region of another part, or the painted
+    // region of several parts for a filament: a region has all of those as parents.
+    std::map<std::pair<int, int>, int> region_for;
+    std::vector<std::vector<int>>      parents(num_regions);
+    auto add_parent = [&parents](int region_id, int parent_id) {
+        if (std::find(parents[region_id].begin(), parents[region_id].end(), parent_id) == parents[region_id].end())
+            parents[region_id].emplace_back(parent_id);
+    };
+    for (const PrintObjectRegions::VolumeRegion &volume_region : layer_range.volume_regions)
+        if (volume_region.region != nullptr && volume_region.region->print_object_region_id() < num_regions) {
+            const int region_id = volume_region.region->print_object_region_id();
+            add_parent(region_id, region_id);
+            region_for.emplace(std::make_pair(region_id, int(volume_region.region->config().outer_wall_filament_id.value)), region_id);
+        }
+    for (const PrintObjectRegions::PaintedRegion &painted : layer_range.painted_regions) {
+        const PrintRegion &parent_region = *layer_range.volume_regions[painted.parent].region;
+        const int          region_id     = painted.region->print_object_region_id();
+        const int          parent_id     = parent_region.print_object_region_id();
+        if (region_id == parent_id || region_id >= num_regions || parent_id >= num_regions)
+            continue;
+        add_parent(region_id, parent_id);
+        if (may_take(int(painted.extruder_id), parent_region))
+            region_for.emplace(std::make_pair(parent_id, int(painted.region->config().outer_wall_filament_id.value)), region_id);
+    }
+
+    struct Area { ExPolygon expolygon; BoundingBox box; int filament; bool prints; };
+    std::vector<Area> areas;
+    {
+        std::map<int, ExPolygons> by_filament;
+        for (int region_id = 0; region_id < num_regions; ++region_id)
+            if (filament[region_id] >= 0)
+                append(by_filament[filament[region_id]], *regions[region_id]);
+        for (auto &[filament_id, expolygons] : by_filament)
+            for (ExPolygon &expolygon : union_ex(expolygons)) {
+                const bool        prints = !prints_nothing(expolygon, flow_of.at(filament_id), min_feature);
+                const BoundingBox box    = get_extents(expolygon.contour);
+                areas.push_back({ std::move(expolygon), box, filament_id, prints });
+            }
+    }
+    if (std::all_of(areas.begin(), areas.end(), [](const Area &area) { return area.prints; }))
+        return;
+
+    std::vector<int> target(areas.size(), -1); // The filament an area goes to.
+    Polygons         all;
+    for (const Area &area : areas)
+        append(all, to_polygons(area.expolygon));
+    for (const ExPolygon &island : union_ex(all)) {
+        const BoundingBox   island_box = get_extents(island.contour);
+        std::vector<size_t> in;
+        bool                any_lost = false;
+        for (size_t i = 0; i < areas.size(); ++i)
+            if (island_box.overlap(areas[i].box) && island.contains(areas[i].expolygon.contour.front())) {
+                in.emplace_back(i);
+                any_lost = any_lost || !areas[i].prints;
+            }
+        if (!any_lost || in.size() < 2)
+            continue;
+        // What each area that prints nothing touches.
+        std::vector<std::vector<size_t>> touching(in.size());
+        for (size_t a = 0; a < in.size(); ++a) {
+            const Area &area = areas[in[a]];
+            if (area.prints)
+                continue;
+            const BoundingBox box   = area.box.inflated(2 * SCALED_EPSILON);
+            const ExPolygons  grown = offset_ex(area.expolygon, float(SCALED_EPSILON));
+            for (size_t b = 0; b < in.size(); ++b)
+                if (b != a && areas[in[b]].box.overlap(box) &&
+                    !intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(areas[in[b]].expolygon, box), grown).empty())
+                    touching[a].emplace_back(b);
+        }
+        // Groups of such areas that touch each other, and the filaments each group may go to.
+        std::vector<char> grouped(in.size(), 0);
+        for (size_t seed = 0; seed < in.size(); ++seed) {
+            if (areas[in[seed]].prints || grouped[seed])
+                continue;
+            std::vector<size_t> group{ seed };
+            grouped[seed] = 1;
+            for (size_t k = 0; k < group.size(); ++k)
+                for (size_t b : touching[group[k]])
+                    if (!areas[in[b]].prints && !grouped[b]) {
+                        grouped[b] = 1;
+                        group.emplace_back(b);
+                    }
+            std::map<int, double> candidates; // filament -> area
+            std::vector<char>     counted(in.size(), 0);
+            for (size_t a : group)
+                for (size_t b : touching[a])
+                    if (areas[in[b]].prints && !counted[b]) {
+                        counted[b] = 1;
+                        candidates[areas[in[b]].filament] += areas[in[b]].expolygon.area();
+                    }
+            if (candidates.empty()) {
+                // Nothing of the island prints: the group is the whole island.
+                if (prints_nothing(island, flow_of.at(areas[in[seed]].filament), min_feature))
+                    continue;
+                for (size_t a : group)
+                    candidates[areas[in[a]].filament] += areas[in[a]].expolygon.area();
+            }
+            int chosen = -1;
+            switch (mode) {
+            case PaintUnprintableAreas::LargestArea:
+                chosen = std::max_element(candidates.begin(), candidates.end(),
+                                          [](const auto &l, const auto &r) { return l.second < r.second; })->first;
+                break;
+            case PaintUnprintableAreas::FilamentOrder: chosen = candidates.begin()->first; break;
+            default: chosen = candidates.rbegin()->first; break;
+            }
+            for (size_t a : group)
+                if (areas[in[a]].filament != chosen)
+                    target[in[a]] = chosen;
+        }
+    }
+
+    std::vector<ExPolygons> removed(num_regions), added(num_regions);
+    for (size_t i = 0; i < areas.size(); ++i) {
+        if (target[i] < 0)
+            continue;
+        const Area &area = areas[i];
+        for (int region_id = 0; region_id < num_regions; ++region_id) {
+            if (filament[region_id] != area.filament)
+                continue;
+            ExPolygons part = intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(*regions[region_id], area.box.inflated(SCALED_EPSILON)),
+                                              ExPolygons{ area.expolygon });
+            if (part.empty())
+                continue;
+            int target_id = -1;
+            for (int parent_id : parents[region_id])
+                if (auto it = region_for.find({ parent_id, target[i] }); it != region_for.end()) {
+                    target_id = it->second;
+                    break;
+                }
+            // Otherwise the area crosses into the part next to it that has the filament.
+            if (target_id < 0 && cross_parts) {
+                const BoundingBox box     = area.box.inflated(2 * SCALED_EPSILON);
+                const ExPolygons  touched = offset_ex(part, float(SCALED_EPSILON));
+                for (int other = 0; other < num_regions && target_id < 0; ++other)
+                    if (filament[other] == target[i] &&
+                        !intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(*regions[other], box), touched).empty())
+                        target_id = other;
+                // In a whole island, the filament may touch the area only through other areas that move.
+                for (int other = 0; other < num_regions && target_id < 0; ++other)
+                    if (filament[other] == target[i])
+                        target_id = other;
+            }
+            if (target_id < 0)
+                continue;
+            append(removed[region_id], part);
+            append(added[target_id], std::move(part));
+        }
+    }
+    for (int region_id = 0; region_id < num_regions; ++region_id) {
+        if (!removed[region_id].empty())
+            *regions[region_id] = diff_ex(*regions[region_id], removed[region_id]);
+        if (!added[region_id].empty()) {
+            append(*regions[region_id], std::move(added[region_id]));
+            *regions[region_id] = union_ex(*regions[region_id]);
+        }
+    }
+}
+
 template<typename ThrowOnCancel>
 static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_cancel)
 {
@@ -1093,6 +1279,10 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
     // or as the filament of a part whose surface counts as painted. The filament of a part whose surface counts as
     // painted crosses into other parts. Regions are shared by parts with identical configs, so such parts count as one.
     const bool                   keep_within_part = print_object.config().paint_keep_within_part.value;
+    // paint_unprintable_areas follows the Arachne wall generator's limits.
+    const PaintUnprintableAreas  unprintable_mode = print_object.config().wall_generator.value == PerimeterGeneratorType::Arachne ?
+                                                        print_object.config().paint_unprintable_areas.value : PaintUnprintableAreas::Off;
+    const bool                   unprintable_cross_parts = !keep_within_part || print_object.config().paint_unprintable_areas_cross_parts.value;
     const PrintRegionConfig     &default_region_config = print_object.print()->default_region_config();
     const auto                  &all_layer_ranges = print_object.shared_regions()->layer_ranges;
     std::vector<bool>            crosses_parts(size_t(EnforcerBlockerType::ExtruderMax) + 1, false);
@@ -1148,7 +1338,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, segmentation.size(), std::max(segmentation.size() / 128, size_t(1))),
         [&print_object, &segmentation, throw_on_cancel, keep_within_part, &crosses_parts, &carried_by_region,
-         &surface_painted_regions, slit_radius](const tbb::blocked_range<size_t> &range) {
+         &surface_painted_regions, slit_radius, unprintable_mode, unprintable_cross_parts](const tbb::blocked_range<size_t> &range) {
             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
             double       z              = print_object.get_layer(int(range.begin()))->slice_z;
             auto         it_layer_range = layer_range_first(layer_ranges, z);
@@ -1343,6 +1533,15 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                         append(part.expolygons, std::move(slits));
                         part.expolygons = union_ex(part.expolygons);
                     }
+                }
+
+                if (unprintable_mode != PaintUnprintableAreas::Off) {
+                    std::vector<ExPolygons *> regions;
+                    for (ByRegion &region : by_region)
+                        regions.emplace_back(&region.expolygons);
+                    const float min_feature = scaled<float>(
+                        Arachne::make_paths_params(int(layer_id), print_object.config(), print_object.print()->config()).min_feature_size);
+                    capture_unprintable_paint(layer, layer_range, regions, unprintable_mode, min_feature, may_take, unprintable_cross_parts);
                 }
 
                 // Re-create Surfaces of LayerRegions.

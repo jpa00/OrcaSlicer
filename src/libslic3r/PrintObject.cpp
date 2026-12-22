@@ -1550,6 +1550,8 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "paint_depth_part_surface"
             || opt_key == "small_feature_clustering"
             || opt_key == "paint_keep_within_part"
+            || opt_key == "paint_unprintable_areas"
+            || opt_key == "paint_unprintable_areas_cross_parts"
             || opt_key == "raft_layers"
             || opt_key == "raft_contact_distance"
             || opt_key == "slice_closing_radius"

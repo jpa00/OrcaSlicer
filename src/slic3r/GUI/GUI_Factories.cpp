@@ -126,7 +126,8 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
     { L("Speed"), {{"support_speed", "",12}, {"support_interface_speed", "",13}
                   }},
     { L("Advanced"), {{"minimum_paint_depth", "",1}, {"minimum_paint_depth_bias", "",2}, {"paint_depth_part_surface", "",3},
-                      {"paint_keep_within_part", "",4}
+                      {"paint_keep_within_part", "",4}, {"paint_unprintable_areas", "",5},
+                      {"paint_unprintable_areas_cross_parts", "",6}
                   }}
 };
 

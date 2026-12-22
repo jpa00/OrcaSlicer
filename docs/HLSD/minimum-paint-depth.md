@@ -192,6 +192,31 @@ other parts, since reaching below its surface is the point of that flag.
 Parts with identical settings share one region and so count as one part. With the option on, a multi-part painted
 object slices differently from unmodified Orca even at d = 0; with it off, exactly as before.
 
+## Unprintable color areas
+
+The wall generator prints the regions of each filament on their own, so paint can cut an island of a layer that
+would print as a whole into areas that each print nothing: the tip of a terrain peak split two or three ways, or
+specks of color along the surface. The sliver step above leaves the skin alone, and a part's walls never reach
+into another filament's area, so such an area stays empty. On the Globe test project these are about a dozen peak
+tips per piece, and some 100 mm2 of specks per plate.
+
+`paint_unprintable_areas` (an object setting, off by default; Arachne only) gives such an area to another filament
+of its island, in `capture_unprintable_paint`, called from `apply_mm_segmentation` once each layer's regions are
+split. An area is everything of one filament that touches; it prints nothing when `prints_nothing` says so, the
+same test small feature clustering uses. Areas that print nothing and touch each other go together:
+
+- to a filament that prints and that they touch;
+- where nothing of the island prints but the island as a whole would, the whole island to one of its own
+  filaments.
+
+The setting picks among several: the largest area, the lowest filament number or the highest. An area moves to
+its part's region of that filament, a painted region or the part's own; with `paint_keep_within_part`, only where
+that filament may take area from the part. Where it may not, the area stays, unless
+`paint_unprintable_areas_cross_parts` (off by default) lets it go to the region of a neighbouring part that has
+the filament: a speck of a part's filament at its boundary with another part, say water along a coastline, then
+prints in the other part's filament and settings. Neither choice suits every model, hence the setting. Only areas
+that would print nothing move, so the colors of everything that prints stay as they are.
+
 ## Per-filament overrides
 
 `filament_minimum_paint_depth` holds one value per filament; a negative value means no override. It is a

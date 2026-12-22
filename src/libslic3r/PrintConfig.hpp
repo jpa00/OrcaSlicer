@@ -249,6 +249,16 @@ enum class WallSequence {
     Count,
 };
 
+// Which filament takes a painted area of an island that prints nothing on its own (paint_unprintable_areas).
+enum class PaintUnprintableAreas
+{
+    Off,
+    LargestArea,
+    FilamentOrder,
+    ReverseFilamentOrder,
+    Count,
+};
+
 // Orca
 enum class WallDirection
 {
@@ -834,6 +844,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ArcFittingMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SurfaceFillOrder)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillGradient)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PaintUnprintableAreas)
 
 #undef CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS
 
@@ -1313,6 +1324,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,               minimum_paint_depth))
     ((ConfigOptionFloat,               minimum_paint_depth_bias))
     ((ConfigOptionBool,                paint_keep_within_part))
+    ((ConfigOptionEnum<PaintUnprintableAreas>, paint_unprintable_areas))
+    ((ConfigOptionBool,                paint_unprintable_areas_cross_parts))
     ((ConfigOptionFloat,               raft_contact_distance))
     ((ConfigOptionFloat,               raft_expansion))
     ((ConfigOptionPercent,             raft_first_layer_density))
