@@ -1023,3 +1023,112 @@ TEST_CASE("Fuzzy skin painting drops XY size compensation", "[PrintObject][Fuzzy
     CHECK(two_parts_compensated.area_mm2 < two_parts_uncompensated.area_mm2 - 1.);
     CHECK_FALSE(two_parts_compensated.warned_about_compensation);
 }
+
+TEST_CASE("Small feature clustering prints a clump of islands too small to print, and leaves a lone one", "[PrintObject]")
+{
+    // A 5 x 5 x 1 mm base with five 0.12 x 0.12 mm pillars on top: four in a 2 x 2 clump with 0.2 mm gaps, one alone
+    // 1.5 mm from it. Each pillar is too small in area for the Arachne wall generator (0.0144 mm2, below a quarter of the
+    // outer wall spacing squared). Clustering across gaps up to 80% of the 0.4 mm nozzle joins the clump into one
+    // 0.44 mm island, which prints; the lone pillar has nothing within reach and stays as it is.
+    const double clustering = GENERATE(0., 80.);
+    INFO("small_feature_clustering: " << clustering);
+    TriangleMesh mesh = make_cube(5., 5., 1.);
+    for (const Vec2d &at : { Vec2d(2., 2.), Vec2d(2.32, 2.), Vec2d(2., 2.32), Vec2d(2.32, 2.32), Vec2d(3.9, 3.9) }) {
+        TriangleMesh pillar = make_cube(0.12, 0.12, 1.1);
+        pillar.translate(float(at.x()), float(at.y()), 0.9f);
+        mesh.merge(pillar);
+    }
+    Print print;
+    init_and_process_print({ mesh }, print, { { "layer_height", 0.2 },
+                                              { "initial_layer_print_height", 0.2 },
+                                              { "nozzle_diameter", "0.4" },
+                                              { "wall_generator", "arachne" },
+                                              { "small_feature_clustering", clustering } });
+
+    const Layer *layer = nullptr;
+    for (const Layer *candidate : print.objects().front()->layers())
+        if (std::abs(candidate->print_z - 1.6) < 0.01)
+            layer = candidate;
+    REQUIRE(layer != nullptr);
+    std::vector<double> areas;
+    for (const ExPolygon &island : layer->lslices)
+        areas.emplace_back(island.area() * SCALING_FACTOR * SCALING_FACTOR);
+    std::sort(areas.begin(), areas.end());
+    size_t perimeters = 0;
+    for (const LayerRegion *layerm : layer->regions())
+        perimeters += layerm->perimeters.entities.size();
+
+    if (clustering == 0.) {
+        CHECK(areas.size() == 5);
+        CHECK(perimeters == 0);
+    } else {
+        REQUIRE(areas.size() == 2);
+        CHECK_THAT(areas.front(), Catch::Matchers::WithinAbs(0.0144, 0.002));
+        CHECK_THAT(areas.back(), Catch::Matchers::WithinAbs(0.44 * 0.44, 0.02));
+        CHECK(perimeters > 0);
+    }
+}
+
+TEST_CASE("Small feature clustering starts no clump in the air", "[PrintObject]")
+{
+    // The clump of the test above, but standing on a lone 0.12 x 0.12 mm stem instead of on the base. The stem prints
+    // nothing, so the clump has nothing under it on any layer, and clustering leaves it as it is.
+    TriangleMesh mesh = make_cube(5., 5., 1.);
+    TriangleMesh stem = make_cube(0.12, 0.12, 0.65);
+    stem.translate(2.16f, 2.16f, 0.9f);
+    mesh.merge(stem);
+    for (const Vec2d &at : { Vec2d(2., 2.), Vec2d(2.32, 2.), Vec2d(2., 2.32), Vec2d(2.32, 2.32) }) {
+        TriangleMesh pillar = make_cube(0.12, 0.12, 0.65);
+        pillar.translate(float(at.x()), float(at.y()), 1.45f);
+        mesh.merge(pillar);
+    }
+    Print print;
+    init_and_process_print({ mesh }, print, { { "layer_height", 0.2 },
+                                              { "initial_layer_print_height", 0.2 },
+                                              { "nozzle_diameter", "0.4" },
+                                              { "wall_generator", "arachne" },
+                                              { "small_feature_clustering", 80. } });
+
+    size_t layers_above_base = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        if (layer->print_z > 1.1) {
+            ++layers_above_base;
+            size_t perimeters = 0;
+            for (const LayerRegion *layerm : layer->regions())
+                perimeters += layerm->perimeters.entities.size();
+            INFO("print_z " << layer->print_z);
+            CHECK(perimeters == 0);
+        }
+    CHECK(layers_above_base >= 4);
+}
+
+TEST_CASE("Small feature clustering joins a lone pillar to a wall across the whole distance", "[PrintObject]")
+{
+    // A 0.18 x 0.18 mm pillar 0.25 mm from the side of a 1 x 1 mm block, both on a 5 x 5 x 1 mm base: too small in
+    // area to print on its own, thick enough to print joined. The gap is narrower than 80% of the 0.4 mm nozzle but
+    // wider than half of it: the pillar joins the block, on every layer.
+    const double clustering = GENERATE(0., 80.);
+    INFO("small_feature_clustering: " << clustering);
+    TriangleMesh mesh  = make_cube(5., 5., 1.);
+    TriangleMesh block = make_cube(1., 1., 1.1);
+    block.translate(1.f, 1.f, 0.9f);
+    mesh.merge(block);
+    TriangleMesh pillar = make_cube(0.18, 0.18, 1.1);
+    pillar.translate(2.25f, 1.41f, 0.9f);
+    mesh.merge(pillar);
+    Print print;
+    init_and_process_print({ mesh }, print, { { "layer_height", 0.2 },
+                                              { "initial_layer_print_height", 0.2 },
+                                              { "nozzle_diameter", "0.4" },
+                                              { "wall_generator", "arachne" },
+                                              { "small_feature_clustering", clustering } });
+
+    size_t layers_above_base = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        if (layer->print_z > 1.1) {
+            ++layers_above_base;
+            INFO("print_z " << layer->print_z);
+            CHECK(layer->lslices.size() == (clustering == 0. ? 2 : 1));
+        }
+    CHECK(layers_above_base >= 4);
+}

@@ -8782,6 +8782,19 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->set_default_value(new ConfigOptionPercent(25));
 
+    def = this->add("small_feature_clustering", coPercent);
+    def->label = L("Small feature clustering");
+    def->category = L("Quality");
+    def->tooltip = L("Islands of a layer that the wall generator would not print, because they are too small or thinner "
+                     "than the minimum feature size, are joined with each other and with the model across gaps up to this "
+                     "width, where that makes them printable. Clumps of tiny peaks then print as one feature of at least the "
+                     "minimum wall width instead of not at all, and the gaps between them are filled. The rest of the layer "
+                     "is left as it is. 0 disables it. It's expressed as a percentage over nozzle diameter.");
+    def->sidetext = "%";
+    def->mode = comAdvanced;
+    def->min = 0;
+    def->set_default_value(new ConfigOptionPercent(0));
+
     def = this->add("min_length_factor", coFloat);
     def->label = L("Minimum wall length");
     def->category = L("Quality");

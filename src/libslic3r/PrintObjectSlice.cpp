@@ -44,6 +44,7 @@
 #include "Surface.hpp"
 #include "Utils.hpp"
 #include "libslic3r/Feature/Interlocking/InterlockingGenerator.hpp"
+#include "Arachne/WallToolPaths.hpp"
 #include "Config.hpp"
 #include "SurfaceCollection.hpp"
 
@@ -1069,6 +1070,18 @@ void PrintObject::slice()
 }
 
 
+// Whether the Arachne wall generator prints nothing of an island, as PerimeterGenerator hands it to WallToolPaths:
+// shrunk to the outer wall's spacing, that drops outlines smaller than half the spacing squared and prints the rest
+// only where thicker than min_feature_size (scaled).
+static bool prints_nothing(const ExPolygon &island, const Flow &flow, float min_feature)
+{
+    const coord_t spacing = flow.scaled_spacing();
+    for (const ExPolygon &piece : offset_ex(island, -float(flow.scaled_width() - spacing) / 2.f))
+        if (std::abs(piece.contour.area()) >= sqr(double(spacing) / 2.) && !offset_ex(piece, -min_feature / 2.f).empty())
+            return false;
+    return true;
+}
+
 template<typename ThrowOnCancel>
 static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_cancel)
 {
@@ -1455,6 +1468,208 @@ bool apply_fuzzy_skin_segmentation(PrintObject &print_object, ThrowOnCancel thro
 }
 
 
+// small_feature_clustering: the Arachne wall generator prints nothing of an island of a layer that is smaller in area
+// than a quarter of its outer wall spacing squared, or thinner than min_feature_size everywhere. On the peaks of a terrain
+// such islands come in clumps that together would fill a line of min_bead_width. This closes the gaps narrower than the
+// clustering distance between such islands and the model around them, and keeps what that makes printable, in the region
+// of the island it grows from. An island takes part only where it stands on what prints of the layer below, so that no
+// clump starts in the air above a stem or a peak that does not print. The rest of the layer is left as it is.
+static void cluster_small_features(PrintObject &print_object, const std::function<void()> &throw_on_cancel)
+{
+    const PrintObjectConfig                         &object_config = print_object.config();
+    const PrintConfig                               &print_config  = print_object.print()->config();
+    const std::vector<std::unique_ptr<PrintRegion>> &all_regions   = print_object.shared_regions()->all_regions;
+    if (object_config.wall_generator.value != PerimeterGeneratorType::Arachne ||
+        std::none_of(all_regions.begin(), all_regions.end(),
+                     [](const std::unique_ptr<PrintRegion> &region) { return region->config().small_feature_clustering.value > 0.; }))
+        return;
+    const double nozzle = *std::min_element(print_config.nozzle_diameter.values.begin(), print_config.nozzle_diameter.values.end());
+
+    struct Piece { const ExPolygon *expolygon; BoundingBox box; size_t region_idx; bool prints; };
+    struct LayerPieces {
+        float                   min_feature;
+        std::vector<Flow>       flows;
+        std::vector<float>      radii; // Of each region's clustering, 0 where it is off.
+        std::vector<Piece>      pieces;
+        std::vector<size_t>     lost;      // The pieces that print nothing, where clustering is on, and that no piece of another region touches.
+        std::vector<ExPolygons> additions; // Of each region.
+    };
+    std::vector<LayerPieces> layers(print_object.layer_count());
+    // What prints of an island is where it is thicker than min_feature_size once shrunk to the outer wall spacing:
+    // what an opening by this much leaves.
+    auto thin = [](const LayerPieces &layer, size_t region_idx) {
+        const Flow &flow = layer.flows[region_idx];
+        return (layer.min_feature + float(flow.scaled_width() - flow.scaled_spacing())) / 2.f;
+    };
+
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, layers.size()), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
+            throw_on_cancel();
+            const Layer &layer = *print_object.get_layer(int(layer_idx));
+            LayerPieces &out   = layers[layer_idx];
+            out.min_feature    = scaled<float>(Arachne::make_paths_params(int(layer_idx), object_config, print_config).min_feature_size);
+            out.additions.resize(layer.regions().size());
+            for (size_t region_idx = 0; region_idx < layer.regions().size(); ++region_idx) {
+                const LayerRegion *layerm = layer.regions()[region_idx];
+                out.flows.emplace_back(layerm->flow(frExternalPerimeter));
+                out.radii.emplace_back(scaled<float>(layerm->region().config().small_feature_clustering.value * 0.01 * nozzle) / 2.f);
+                for (const Surface &surface : layerm->slices.surfaces)
+                    out.pieces.push_back({ &surface.expolygon, get_extents(surface.expolygon.contour), region_idx, true });
+            }
+            for (size_t i = 0; i < out.pieces.size(); ++i) {
+                Piece &piece = out.pieces[i];
+                if (out.radii[piece.region_idx] <= 0.f || !prints_nothing(*piece.expolygon, out.flows[piece.region_idx], out.min_feature))
+                    continue;
+                // The other pieces cut to the box first: the island is tiny, the terrain around it may not be.
+                const BoundingBox box     = piece.box.inflated(2 * SCALED_EPSILON);
+                const ExPolygons  touched = offset_ex(*piece.expolygon, float(SCALED_EPSILON));
+                if (std::none_of(out.pieces.begin(), out.pieces.end(), [&](const Piece &other) {
+                        return &other != &piece && other.box.overlap(box) &&
+                               !intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(*other.expolygon, box), touched).empty();
+                    })) {
+                    out.lost.emplace_back(i);
+                    piece.prints = false;
+                }
+            }
+        }
+    });
+
+    // Bottom up: what an island stands on depends on what clustering made printable below it. Within a layer, the
+    // lost pieces, and then their neighbourhoods, are independent of each other.
+    for (size_t layer_idx = 0; layer_idx < layers.size(); ++layer_idx) {
+        throw_on_cancel();
+        LayerPieces &cur = layers[layer_idx];
+        if (cur.lost.empty())
+            continue;
+        // A lost piece stands when at least half of it is within 45 degrees of what prints below. The first layer stands on
+        // the bed. A thin tip of a printable piece prints nothing, and holds nothing up.
+        const float       overhang = scaled<float>(print_object.get_layer(int(layer_idx))->height);
+        std::vector<char> stands(cur.lost.size(), layer_idx == 0);
+        if (layer_idx > 0)
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, cur.lost.size()), [&](const tbb::blocked_range<size_t> &range) {
+                const LayerPieces &below = layers[layer_idx - 1];
+                for (size_t k = range.begin(); k < range.end(); ++k) {
+                    const Piece      &piece = cur.pieces[cur.lost[k]];
+                    const float       open  = thin(below, piece.region_idx);
+                    const BoundingBox box   = piece.box.inflated(coord_t(2.f * (overhang + open)) + SCALED_EPSILON);
+                    Polygons          under;
+                    for (const Piece &other : below.pieces)
+                        if (other.prints && other.box.overlap(box))
+                            append(under, ClipperUtils::clip_clipper_polygons_with_subject_bbox(*other.expolygon, box));
+                    for (const ExPolygons &added : below.additions)
+                        for (const ExPolygon &expolygon : added)
+                            if (get_extents(expolygon.contour).overlap(box))
+                                append(under, to_polygons(expolygon));
+                    if (under.empty())
+                        continue;
+                    const ExPolygons prints = opening_ex(union_ex(under), open);
+                    stands[k] = ! prints.empty() &&
+                                area(intersection_ex(*piece.expolygon, offset(prints, overhang))) >= 0.5 * piece.expolygon->area();
+                }
+            });
+        std::vector<size_t> standing;
+        std::vector<char>   is_hanging(cur.pieces.size(), 0);
+        for (size_t k = 0; k < cur.lost.size(); ++k)
+            if (stands[k])
+                standing.emplace_back(cur.lost[k]);
+            else
+                is_hanging[cur.lost[k]] = 1;
+        if (standing.empty())
+            continue;
+
+        std::vector<float> distinct_radii;
+        for (size_t i : standing)
+            if (std::find(distinct_radii.begin(), distinct_radii.end(), cur.radii[cur.pieces[i].region_idx]) == distinct_radii.end())
+                distinct_radii.emplace_back(cur.radii[cur.pieces[i].region_idx]);
+        for (const float radius : distinct_radii) {
+            std::vector<size_t> grown;
+            for (size_t i : standing)
+                if (cur.radii[cur.pieces[i].region_idx] == radius)
+                    grown.emplace_back(i);
+            Polygons neighbourhood;
+            for (size_t i : grown)
+                append(neighbourhood, offset(*cur.pieces[i].expolygon, 4.f * radius));
+            // Closing at a point depends on the model within twice the radius of it, all within the neighbourhood.
+            // The hanging pieces are left out of it, and kept apart from what is added.
+            const ExPolygons nears = union_ex(neighbourhood);
+            struct Found { std::vector<size_t> revived; std::vector<std::pair<size_t, ExPolygons>> additions; };
+            std::vector<Found> found(nears.size());
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, nears.size()), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t near_idx = range.begin(); near_idx < range.end(); ++near_idx) {
+                    const ExPolygon  &near     = nears[near_idx];
+                    const BoundingBox near_box = get_extents(near.contour);
+                    Polygons          model, apart;
+                    for (size_t i = 0; i < cur.pieces.size(); ++i) {
+                        const Piece &piece = cur.pieces[i];
+                        if (! piece.box.overlap(near_box))
+                            continue;
+                        if (is_hanging[i])
+                            append(apart, offset(*piece.expolygon, float(2 * SCALED_EPSILON)));
+                        else
+                            append(model, ClipperUtils::clip_clipper_polygons_with_subject_bbox(*piece.expolygon, near_box.inflated(SCALED_EPSILON)));
+                    }
+                    const ExPolygons    local = intersection_ex(model, ExPolygons{ near });
+                    std::vector<size_t> here;
+                    Polygons            reach;
+                    for (size_t i : grown)
+                        if (near.contains(cur.pieces[i].expolygon->contour.front())) {
+                            here.emplace_back(i);
+                            // The whole width of a gap to the model, which does not grow towards the piece.
+                            append(reach, offset(*cur.pieces[i].expolygon, 2.f * radius));
+                        }
+                    ExPolygons added = intersection_ex(diff_ex(closing_ex(local, radius), local), reach);
+                    if (! apart.empty())
+                        added = diff_ex(added, apart);
+                    if (added.empty())
+                        continue;
+                    for (const ExPolygon &island : union_ex(local, added)) {
+                        // The addition goes to the region of the largest lost piece it joins.
+                        const Piece *largest = nullptr;
+                        for (size_t i : here)
+                            if (island.contains(cur.pieces[i].expolygon->contour.front()) &&
+                                (largest == nullptr || cur.pieces[i].expolygon->area() > largest->expolygon->area()))
+                                largest = &cur.pieces[i];
+                        if (largest == nullptr || island.area() < sqr(double(cur.flows[largest->region_idx].scaled_spacing()) / 2.))
+                            continue;
+                        // Kept only where a lost piece then prints itself, judged on the island around it: joined to a
+                        // wall by a spur too thin to print, it would not.
+                        const float open = thin(cur, largest->region_idx);
+                        bool        any  = false;
+                        for (size_t i : here) {
+                            const Piece &piece = cur.pieces[i];
+                            if (! island.contains(piece.expolygon->contour.front()))
+                                continue;
+                            const BoundingBox box    = piece.box.inflated(coord_t(2.f * open) + SCALED_EPSILON);
+                            const ExPolygons  prints = opening_ex(union_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(island, box)), open);
+                            if (area(intersection_ex(*piece.expolygon, to_polygons(prints))) >= 0.5 * piece.expolygon->area()) {
+                                found[near_idx].revived.emplace_back(i);
+                                any = true;
+                            }
+                        }
+                        if (any)
+                            found[near_idx].additions.emplace_back(largest->region_idx, intersection_ex(added, ExPolygons{ island }));
+                    }
+                }
+            });
+            for (Found &f : found) {
+                for (size_t i : f.revived)
+                    cur.pieces[i].prints = true;
+                for (auto &[region_idx, additions] : f.additions)
+                    append(cur.additions[region_idx], std::move(additions));
+            }
+        }
+    }
+
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, layers.size()), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx)
+            for (size_t region_idx = 0; region_idx < layers[layer_idx].additions.size(); ++region_idx)
+                if (const ExPolygons &additions = layers[layer_idx].additions[region_idx]; ! additions.empty()) {
+                    SurfaceCollection &slices = print_object.get_layer(int(layer_idx))->regions()[region_idx]->slices;
+                    slices.set(union_ex(additions, to_polygons(slices.surfaces)), stInternal);
+                }
+    });
+}
+
 // 1) Decides Z positions of the layers,
 // 2) Initializes layers and their regions
 // 3) Slices the object meshes
@@ -1523,6 +1738,8 @@ void PrintObject::slice_volumes()
     m_print->throw_if_canceled();
 
     this->apply_conical_overhang();
+    cluster_small_features(*this, throw_on_cancel_callback);
+    m_print->throw_if_canceled();
 
     // Painting splits its regions from the uncompensated slices, so XY size compensation is
     // dropped where painting applies.
