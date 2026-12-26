@@ -29,6 +29,7 @@ class LayerRegion;
 using LayerRegionPtrs = std::vector<LayerRegion*>;
 class PrintRegion;
 class PrintRegionConfig;
+enum class IroningType;
 class PrintObject;
 class Print;
 
@@ -212,6 +213,9 @@ public:
     Polylines               generate_sparse_infill_polylines_for_anchoring(const FillAdaptive::RegionOctrees *fill_octrees,
                                                                            FillLightning::Generator* lightning_generator) const;
     void 					make_ironing();
+    // The region's ironing type: its top surface filament's override when that is set,
+    // otherwise the region's own ironing_type.
+    static IroningType      ironing_type_of(const PrintRegionConfig &cfg);
     // Returns the filament id (1-based) the region is ironed with, or -1 when the
     // region is not ironed.
     static int              choose_ironing_extruder(const PrintRegionConfig &cfg,

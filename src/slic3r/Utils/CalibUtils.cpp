@@ -812,6 +812,8 @@ bool CalibUtils::calib_flowrate(int pass, const CalibInfo &calib_info, wxString 
                                    new ConfigOptionFloatsNullable(top_solid_flow ? top_solid_flow->size() : 1, 1.0f));
         _obj->config.set_key_value("infill_direction", new ConfigOptionFloat(45));
         _obj->config.set_key_value("ironing_type", new ConfigOptionEnum<IroningType>(IroningType::NoIroning));
+        // Every filament's ironing type override, too: one entry stands for all filaments.
+        _obj->config.set_key_value("filament_ironing_type", new ConfigOptionEnumsGenericNullable(&ConfigOptionEnum<IroningType>::get_enum_values(), 1, int(IroningType::NoIroning)));
         _obj->config.set_key_value("internal_solid_infill_speed", new ConfigOptionFloatsNullable({internal_solid_speed}));
         _obj->config.set_key_value("top_surface_speed", new ConfigOptionFloatsNullable({top_surface_speed}));
 

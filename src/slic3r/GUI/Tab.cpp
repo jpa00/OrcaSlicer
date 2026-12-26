@@ -4599,7 +4599,11 @@ void TabFilament::add_filament_overrides_page()
                             if (has_process_value && process_option != nullptr) {
                                 if (ConfigOption *filament_option = m_config->option(opt_key)) {
                                     if (auto filament_vector = dynamic_cast<ConfigOptionVectorBase*>(filament_option)) {
-                                        std::unique_ptr<ConfigOption> process_clone(process_option->clone());
+                                        // A process enum is a ConfigOptionEnum<T>, which the filament's enum list
+                                        // can't read; hand it over as a generic enum holding the same value.
+                                        std::unique_ptr<ConfigOption> process_clone(process_option->type() == coEnum
+                                            ? new ConfigOptionEnumGeneric(nullptr, process_option->getInt())
+                                            : process_option->clone());
                                         size_t source_index = 0;
                                         if (process_vector != nullptr)
                                             source_index = target_index;
@@ -4646,7 +4650,8 @@ void TabFilament::add_filament_overrides_page()
         ironing_optgroup->append_line(line);
     };
 
-    for (const std::string opt_key : {  "filament_ironing_flow",
+    for (const std::string opt_key : {  "filament_ironing_type",
+                                        "filament_ironing_flow",
                                         "filament_ironing_spacing",
                                         "filament_ironing_inset",
                                         "filament_ironing_speed"
@@ -4756,6 +4761,7 @@ void TabFilament::update_filament_overrides_page(const DynamicPrintConfig* print
         ConfigOptionsGroupShp ironing_optgroup = *og_ironing_it;
 
         std::vector<std::string> ironing_opt_keys = {
+            "filament_ironing_type",
             "filament_ironing_flow",
             "filament_ironing_spacing",
             "filament_ironing_inset",

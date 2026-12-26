@@ -134,7 +134,8 @@ bool is_filament_extruder_override_key(const std::string &opt_key)
            opt_key == "filament_ironing_flow" ||
            opt_key == "filament_ironing_spacing" ||
            opt_key == "filament_ironing_inset" ||
-           opt_key == "filament_ironing_speed";
+           opt_key == "filament_ironing_speed" ||
+           opt_key == "filament_ironing_type";
 }
 
 size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id)
@@ -4276,6 +4277,25 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+
+    def = this->add("filament_ironing_type", coEnums);
+    def->label = L("Ironing type");
+    def->category = L("Quality");
+    def->tooltip = L("Filament-specific override for ironing type. Top surfaces printed with this filament use this "
+                     "ironing type instead of the one in the process settings, so ironing can be turned on or off "
+                     "for each filament.");
+    def->enum_keys_map = &ConfigOptionEnum<IroningType>::get_enum_values();
+    def->enum_values.push_back("no ironing");
+    def->enum_values.push_back("top");
+    def->enum_values.push_back("topmost");
+    def->enum_values.push_back("solid");
+    def->enum_labels.push_back(L("No ironing"));
+    def->enum_labels.push_back(L("All top surfaces"));
+    def->enum_labels.push_back(L("Topmost surface only"));
+    def->enum_labels.push_back(L("All solid layers"));
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionEnumsGenericNullable{ ConfigOptionEnumsGenericNullable::nil_value() });
 
     def = this->add("fuzzy_skin", coEnum);
     def->label = L("Fuzzy skin");
@@ -10351,6 +10371,7 @@ std::set<std::string> filament_options_with_variant = {
     "filament_ironing_spacing",
     "filament_ironing_inset",
     "filament_ironing_speed",
+    "filament_ironing_type",
     // Orca: pressure advance
     "enable_pressure_advance",
     "pressure_advance",

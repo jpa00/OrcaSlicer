@@ -1692,6 +1692,16 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(const FillAdapti
     return sparse_infill_polylines;
 }
 
+// ORCA: the region is ironed with its top surface filament, so that filament's
+// ironing type override decides whether and where the region is ironed.
+IroningType Layer::ironing_type_of(const PrintRegionConfig &cfg)
+{
+    const size_t filament_idx = size_t(cfg.top_surface_filament_id.value - 1);
+    return cfg.filament_ironing_type.is_nil(filament_idx)
+        ? cfg.ironing_type.value
+        : IroningType(cfg.filament_ironing_type.get_at(filament_idx));
+}
+
 // Returns the filament id (1-based) the region is ironed with, or -1 when the
 // region is not ironed. AllSolid always irons. TopSurfaces and TopmostOnly need
 // either some top shells or, in spiral mode, more than one bottom shell, and
@@ -1700,12 +1710,13 @@ int Layer::choose_ironing_extruder(const PrintRegionConfig &cfg,
                                    bool spiral_mode,
                                    bool is_topmost_layer)
 {
-    if (cfg.ironing_type == IroningType::NoIroning)
+    const IroningType type = Layer::ironing_type_of(cfg);
+    if (type == IroningType::NoIroning)
         return -1;
-    const bool gate = (cfg.ironing_type == IroningType::AllSolid)
+    const bool gate = (type == IroningType::AllSolid)
         || ((cfg.top_shell_layers > 0 || (spiral_mode && cfg.bottom_shell_layers > 1))
-            && (cfg.ironing_type == IroningType::TopSurfaces
-                || (cfg.ironing_type == IroningType::TopmostOnly && is_topmost_layer)));
+            && (type == IroningType::TopSurfaces
+                || (type == IroningType::TopmostOnly && is_topmost_layer)));
     if (!gate)
         return -1;
     return cfg.top_surface_filament_id;
@@ -1860,7 +1871,7 @@ void Layer::make_ironing()
 			for (size_t k = i; k < j; ++ k) {
 				const IroningParams		 &ironing_params  = by_extruder[k];
 				const PrintRegionConfig  &region_config   = ironing_params.layerm->region().config();
-				bool					  iron_everything = region_config.ironing_type == IroningType::AllSolid;
+				bool					  iron_everything = Layer::ironing_type_of(region_config) == IroningType::AllSolid;
 				bool					  iron_completely = iron_everything;
 				if (iron_everything) {
 					// Check whether there is any non-solid hole in the regions.

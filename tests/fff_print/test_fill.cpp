@@ -775,6 +775,25 @@ TEST_CASE("A region with ironing turned off is never ironed", "[Fill]")
     REQUIRE(Layer::choose_ironing_extruder(cfg, spiral_mode, /*is_topmost_layer=*/true) == -1);
 }
 
+TEST_CASE("A filament's ironing type replaces the region's for surfaces topped with that filament", "[Fill]")
+{
+    const int nil = ConfigOptionEnumsGenericNullable::nil_value();
+    // Filament 1 has no override, filament 2 turns ironing off, filament 3 turns it on.
+    const std::vector<int> overrides { nil, int(IroningType::NoIroning), int(IroningType::TopSurfaces) };
+
+    PrintRegionConfig ironed = ironing_config(IroningType::TopSurfaces, /*top_surface_filament_id=*/1);
+    ironed.filament_ironing_type.values = overrides;
+    CHECK(Layer::choose_ironing_extruder(ironed, /*spiral_mode=*/false, /*is_topmost_layer=*/false) == 1);
+
+    PrintRegionConfig turned_off = ironing_config(IroningType::TopSurfaces, /*top_surface_filament_id=*/2);
+    turned_off.filament_ironing_type.values = overrides;
+    CHECK(Layer::choose_ironing_extruder(turned_off, /*spiral_mode=*/false, /*is_topmost_layer=*/true) == -1);
+
+    PrintRegionConfig turned_on = ironing_config(IroningType::NoIroning, /*top_surface_filament_id=*/3);
+    turned_on.filament_ironing_type.values = overrides;
+    CHECK(Layer::choose_ironing_extruder(turned_on, /*spiral_mode=*/false, /*is_topmost_layer=*/false) == 3);
+}
+
 // Ironing path count and total length in mm, over the whole object.
 static std::pair<size_t, double> ironing_extent(const Print &print)
 {
@@ -817,6 +836,24 @@ TEST_CASE("Ironing spacing below the minimum irons at the minimum spacing", "[Fi
     REQUIRE(minimum.first > 0);
     CHECK(clamped.first == minimum.first);
     CHECK_THAT(clamped.second, Catch::Matchers::WithinRel(minimum.second, 1e-9));
+}
+
+TEST_CASE("A filament's ironing type turns ironing on or off for that filament", "[Fill]")
+{
+    auto ironing_paths = [](const std::string &process_type, const std::string &filament_type) {
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({{"ironing_type", process_type},
+                                       {"filament_ironing_type", filament_type},
+                                       {"layer_height", 0.2}});
+        Print print;
+        Slic3r::Test::init_and_process_print({Slic3r::Test::cube(20)}, print, config);
+        return ironing_extent(print).first;
+    };
+
+    CHECK(ironing_paths("top", "nil") > 0);
+    CHECK(ironing_paths("top", "no ironing") == 0);
+    CHECK(ironing_paths("no ironing", "top") > 0);
+    CHECK(ironing_paths("no ironing", "nil") == 0);
 }
 
 TEST_CASE("Concentric fill at zero spacing returns without paths", "[Fill]")
