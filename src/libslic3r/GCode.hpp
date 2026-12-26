@@ -81,6 +81,9 @@ class Wipe {
 public:
     bool enable;
     Polyline path;
+    // The points of the Z-contoured lines the path was taken from, with their Z offsets from the
+    // layer's Z; empty when none of them is contoured.
+    Points3 contoured;
 
     // Orca: retraction portions emitted before, during, and after the wipe move.
     struct RetractionValues{
@@ -91,7 +94,7 @@ public:
 
     Wipe() : enable(false) {}
     bool has_path() const { return !this->path.points.empty(); }
-    void reset_path() { this->path = Polyline(); }
+    void reset_path() { this->path = Polyline(); this->contoured.clear(); }
     std::string wipe(GCode &gcodegen, double length, bool toolchange = false, bool is_last = false);
 
     // Orca: calculate the retraction portions that can be emitted at wipe speed.
@@ -935,6 +938,10 @@ protected:
     Print* m_curr_print = nullptr;
     unsigned int m_toolchange_count;
     coordf_t m_nominal_z;
+    // Raise-mode Z contouring prints lines above the layer's height. Travels within the layer then run at
+    // the highest Z printed so far in it, so as not to plow through them; lowest() while there is none.
+    bool     m_zaa_raise_travel = false;
+    coordf_t m_contoured_top_z  = std::numeric_limits<coordf_t>::lowest();
     // Mixed-color sublayer state. Non-zero only while emitting a mixed slot's sub-layer:
     // scales extrusion flow to the sub-layer's share of the nominal layer height, and
     // reports that sub-height as the effective extrusion height. Reset to 0 afterwards.

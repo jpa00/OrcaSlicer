@@ -29,6 +29,7 @@ class LayerRegion;
 using LayerRegionPtrs = std::vector<LayerRegion*>;
 class PrintRegion;
 class PrintRegionConfig;
+class PrintConfig;
 enum class IroningType;
 class PrintObject;
 class Print;
@@ -222,6 +223,13 @@ public:
                                                     bool spiral_mode,
                                                     bool is_topmost_layer);
     void                    make_contour_z(const sla::IndexedMesh &mesh);
+    // Raise-mode Z contouring: how far (mm) a line of a layer lower_height thick may rise into the
+    // layer above it, upper_height thick: as far as the printer's maximum layer height allows, at most
+    // all of the upper layer.
+    static double           zaa_raise_height(const PrintConfig &print_config, double lower_height, double upper_height);
+    // Raise-mode Z contouring: how far (mm) a line of a layer height thick may drop below the layer's
+    // top: down to the printer's minimum layer height, at most half the layer.
+    static double           zaa_lowering_depth(const PrintConfig &print_config, double height);
 
     void                    export_region_slices_to_svg(const char *path) const;
     void                    export_region_fill_surfaces_to_svg(const char *path) const;

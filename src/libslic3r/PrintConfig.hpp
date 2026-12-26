@@ -199,6 +199,15 @@ inline bool is_smoothable_infill_pattern(InfillPattern pattern, int multiline = 
     }
 }
 
+// How Z contouring moves lines toward the model's top surface.
+enum class ZaaType {
+    // Slice each layer zaa_min_z above its bottom and lower or raise top lines within that layer.
+    Classic,
+    // Slice as usual, but leave thin spots of an upward-facing surface to the layer below, whose
+    // lines, walls included, rise by up to one more layer to meet the surface.
+    Raise,
+};
+
 enum class IroningType {
     NoIroning,
     TopSurfaces,
@@ -813,6 +822,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(WipeTowerType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NoiseType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(InfillPattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(IroningType)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ZaaType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SlicingMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BeltRotationAxis)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(RemapAxis)
@@ -1672,6 +1682,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     
     // Orca: Z Anti-Aliasing (aka Z Contouring)
     ((ConfigOptionBool, zaa_enabled))
+    ((ConfigOptionEnum<ZaaType>, zaa_type))
     ((ConfigOptionBool, zaa_dont_alternate_fill_direction))
     ((ConfigOptionFloat, zaa_min_z))
     ((ConfigOptionFloat, zaa_minimize_perimeter_height))

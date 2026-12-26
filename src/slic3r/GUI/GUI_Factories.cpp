@@ -142,6 +142,7 @@ std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATE
        {"bridge_density", "", 1},
        {"ironing_expansion", "", 14},
        {"zaa_enabled", "", 1},
+       {"zaa_type", "", 1},
        {"zaa_minimize_perimeter_height", "", 2},
        {"zaa_dont_alternate_fill_direction", "", 3},
        {"zaa_min_z", "", 4},

@@ -668,8 +668,11 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
     void Wipe::update_path(const ExtrusionPaths &paths, bool reverse)
     {
         reset_path();
-        for (const ExtrusionPath& extrusion_path : paths)
+        for (const ExtrusionPath& extrusion_path : paths) {
             path.append(extrusion_path.polyline.to_polyline());
+            if (extrusion_path.z_contoured)
+                append(contoured, extrusion_path.polyline.points);
+        }
         if (reverse)
             path.reverse();
     }
@@ -708,6 +711,21 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
             );
 
             wipe_path.clip_end(wipe_path.length() - wipe_dist);
+
+            // Z-contoured lines are not flat: wipe at the highest of them under the nozzle along the way,
+            // so that the nozzle does not plough into a raised stretch of the line it just printed.
+            if (!wipe_path.empty() && !this->contoured.empty()) {
+                const double reach = scale_(gcodegen.config().nozzle_diameter.get_at(gcodegen.writer().filament()->extruder_id()));
+                coord_t      top   = std::numeric_limits<coord_t>::lowest();
+                for (const Point3 &p : this->contoured)
+                    if (p.z() > top && wipe_path.distance_to(p.to_point()) <= reach)
+                        top = p.z();
+                if (top != std::numeric_limits<coord_t>::lowest()) {
+                    const double wipe_z = gcodegen.m_nominal_z + unscale<double>(top);
+                    if (wipe_z > gcodegen.writer().get_position().z() + EPSILON)
+                        gcode += gcodegen.writer().travel_to_z(wipe_z, "lift to wipe over contoured lines");
+                }
+            }
 
             // subdivide the retraction in segments
             if (!wipe_path.empty()) {
@@ -3586,6 +3604,13 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
 
     if (print.config().spiral_mode.value)
         m_spiral_vase = make_unique<SpiralVase>(print.config());
+
+    m_zaa_raise_travel = false;
+    for (const PrintObject *object : print.objects())
+        for (size_t region_id = 0; region_id < object->num_printing_regions(); ++ region_id) {
+            const PrintRegionConfig &config = object->printing_region(region_id).config();
+            m_zaa_raise_travel |= config.zaa_enabled && config.zaa_type == ZaaType::Raise;
+        }
 
     if (print.config().max_volumetric_extrusion_rate_slope.value > 0){
     		m_pressure_equalizer = make_unique<PressureEqualizer>(print.config());
@@ -8519,6 +8544,7 @@ std::string GCode::change_layer(coordf_t print_z)
     m_need_change_layer_lift_z = true;
 
     m_nominal_z = z;
+    m_contoured_top_z = std::numeric_limits<coordf_t>::lowest();
     m_writer.get_position().z() = z;
 
     // forget last wiping path as wiping after raising Z is pointless
@@ -8931,6 +8957,8 @@ std::string GCode::extrude_path(const ExtrusionPath& path, const std::string& de
     if (m_wipe.enable && FILAMENT_CONFIG(wipe)) {
         m_wipe.reset_path();
         m_wipe.path = path.polyline.to_polyline();
+        if (path.z_contoured)
+            m_wipe.contoured = path.polyline.points;
         if (is_tree(this->config().support_type) && is_support(path.role())) {
             if ((m_wipe.path.first_point() - m_wipe.path.last_point()).cast<double>().norm() > scale_(0.2)) {
                 double min_dist = scale_(0.2);
@@ -10134,6 +10162,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         if (z < 0.1) {
                             throw RuntimeError("GCode: very low z");
                         }
+                        if (m_zaa_raise_travel)
+                            m_contoured_top_z = std::max(m_contoured_top_z, z);
                         m_writer.extrude_to_xyz(gcode, Vec3d(dest2d.x(), dest2d.y(), z), e,
                                                 flow_description.empty() ? description : flow_description);
 
@@ -10342,6 +10372,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 if (z < 0.1) {
                     throw RuntimeError("GCode: very low z");
                 }
+                if (m_zaa_raise_travel)
+                    m_contoured_top_z = std::max(m_contoured_top_z, z);
                 m_writer.extrude_to_xyz(gcode, Vec3d(dest2d.x(), dest2d.y(), z), e,
                                         flow_description.empty() ? description : flow_description);
             } else if (sloped == nullptr) {
@@ -10492,6 +10524,11 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
     // Save state of use_external_mp_once for the case that will be needed to call twice m_avoid_crossing_perimeters.travel_to.
     const bool used_external_mp_once  = m_avoid_crossing_perimeters.used_external_mp_once();
     std::string gcode;
+    // Raise-mode Z contouring: travel at the height of this layer's highest raised line, lifting to it
+    // after the retraction below; the path at the destination moves down to its own Z.
+    const bool lift_over_raised = m_contoured_top_z > m_nominal_z + EPSILON;
+    if (lift_over_raised && (z == DBL_MAX || z < m_contoured_top_z))
+        z = m_contoured_top_z;
     bool exclusion_volume_travel_rerouted = false;
 
     const auto active_extruder_id = [this]() {
@@ -10665,6 +10702,8 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
         //     if (used_external_mp_once) m_avoid_crossing_perimeters.reset_once_modifiers();
         // }
     }
+    if (lift_over_raised && m_writer.get_position().z() < m_contoured_top_z - EPSILON)
+        gcode += m_writer.travel_to_z(m_contoured_top_z, "lift over raised lines");
 
 
     // if needed, write the gcode_label_objects_end then gcode_label_objects_start
@@ -10712,7 +10751,7 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
                 for (size_t i = 1; i < travel.size(); ++i) {
                     const Vec2d dest2d = this->point_to_gcode(travel.points[i]);
                     if (i == 1 && layer_z_first) {
-                        gcode += m_writer.travel_to_xyz(Vec3d(dest2d.x(), dest2d.y(), m_nominal_z), comment, m_need_change_layer_lift_z);
+                        gcode += m_writer.travel_to_xyz(Vec3d(dest2d.x(), dest2d.y(), std::max(m_nominal_z, m_contoured_top_z)), comment, m_need_change_layer_lift_z);
                         m_need_change_layer_lift_z = false;
                     } else if (i == travel.size() - 1 && (z != DBL_MAX || !layer_z_first)) {
                         gcode += m_writer.travel_to_xyz(Vec3d(dest2d.x(), dest2d.y(), target_z), comment, m_need_change_layer_lift_z);

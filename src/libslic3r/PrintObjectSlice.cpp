@@ -66,7 +66,8 @@ static coordf_t compute_slice_z(PrintObject* print_object, size_t i_layer, coord
     size_t num_regions = print_object->num_printing_regions();
     for (size_t rid = 0; rid < num_regions; ++rid) {
         const auto& rcfg = print_object->printing_region(rid).config();
-        if (rcfg.zaa_enabled) {
+        // Raise mode slices at mid-layer like plain slicing; only classic Z contouring moves the plane.
+        if (rcfg.zaa_enabled && rcfg.zaa_type == ZaaType::Classic) {
             if (!zaa_active || rcfg.zaa_min_z < z_offset)
                 z_offset = rcfg.zaa_min_z;
             zaa_active = true;
@@ -2243,6 +2244,69 @@ static void cluster_small_features(PrintObject &print_object, const std::functio
 // Resulting expolygons of layer regions are marked as Internal.
 //
 // this should be idempotent
+// Raise-mode Z contouring: where an upward-facing surface leaves a layer only a thin line to print,
+// drop that spot from the layer so that the layer below, whose lines rise by up to raise height
+// (Layer::zaa_raise_height), meets the surface instead. A spot is thin when the surface over it is
+// lower than the raise height above the layer's bottom, which is what a second slice at that height
+// tells apart. It is dropped only where the layer below has room for a full-width line to rise, as a
+// line that cannot rise would leave the surface lower than plain slicing does.
+static void drop_thin_top_zones(const PrintObject &print_object, const std::vector<std::vector<ExPolygons>> &top_slices,
+                                std::vector<std::vector<ExPolygons>> &region_slices, const std::vector<char> &raises,
+                                const std::function<void()> &throw_on_cancel)
+{
+    const auto   layers     = print_object.layers();
+    const size_t num_layers = layers.size();
+    // Slices of different slicing planes that differ by less than this are taken as the same.
+    const float  same       = float(scale_(0.005));
+
+    // The object's outline at each layer's slicing plane and at its raise plane.
+    std::vector<ExPolygons> mid(num_layers), top(num_layers);
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, num_layers), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+            throw_on_cancel();
+            ExPolygons all_mid, all_top;
+            for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id) {
+                append(all_mid, region_slices[region_id][layer_id]);
+                append(all_top, top_slices[region_id][layer_id]);
+            }
+            mid[layer_id] = union_ex(all_mid);
+            top[layer_id] = union_ex(all_top);
+        }
+    });
+
+    // The widest line that may have to rise into a dropped spot.
+    double line_width = 0.;
+    for (size_t region_id = 0; region_id < raises.size(); ++ region_id)
+        if (raises[region_id]) {
+            const PrintRegion &region = print_object.printing_region(region_id);
+            for (FlowRole role : { frExternalPerimeter, frPerimeter, frTopSolidInfill })
+                line_width = std::max(line_width, double(region.flow(print_object, role, layers.back()->height).width()));
+        }
+
+    std::vector<ExPolygons> dropped(num_layers);
+    tbb::parallel_for(tbb::blocked_range<size_t>(1, num_layers), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+            throw_on_cancel();
+            const ExPolygons thin = diff_ex(mid[layer_id], offset_ex(top[layer_id], same));
+            if (thin.empty())
+                continue;
+            // What the layer below leaves exposed once this layer's thin spots are gone, taking its own
+            // thin spots as gone too.
+            const ExPolygons below   = layer_id == 1 ? mid[0] : intersection_ex(mid[layer_id - 1], offset_ex(top[layer_id - 1], same));
+            const ExPolygons exposed = diff_ex(below, top[layer_id]);
+            dropped[layer_id] = intersection_ex(thin, opening_ex(exposed, float(scale_(0.5 * line_width))));
+        }
+    });
+
+    for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id)
+        if (raises[region_id])
+            tbb::parallel_for(tbb::blocked_range<size_t>(1, num_layers), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id)
+                    if (! dropped[layer_id].empty() && ! region_slices[region_id][layer_id].empty())
+                        region_slices[region_id][layer_id] = diff_ex(region_slices[region_id][layer_id], dropped[layer_id]);
+            });
+}
+
 void PrintObject::slice_volumes()
 {
     BOOST_LOG_TRIVIAL(info) << "Slicing volumes..." << log_memory_info();
@@ -2281,6 +2345,30 @@ void PrintObject::slice_volumes()
     std::vector<std::vector<ExPolygons>> region_slices =
         slices_to_regions(print->config(), *this, this->model_object()->volumes, *m_shared_regions, slice_zs,
                           std::move(objSliceByVolume), PrintObject::clip_multipart_objects, throw_on_cancel_callback);
+
+    // Raise-mode Z contouring also slices each layer at its raise plane, to find its thin spots.
+    std::vector<char> zaa_raises(m_shared_regions->all_regions.size(), 0);
+    for (size_t region_id = 0; region_id < zaa_raises.size(); ++ region_id) {
+        const PrintRegionConfig &config = m_shared_regions->all_regions[region_id]->config();
+        zaa_raises[region_id] = config.zaa_enabled && config.zaa_type == ZaaType::Raise;
+    }
+    if (m_layers.size() > 1 && std::find(zaa_raises.begin(), zaa_raises.end(), 1) != zaa_raises.end()) {
+        // A hair under the raise plane, so that a flat top exactly at it counts as reaching it.
+        static constexpr double below_plane = 0.001;
+        const coordf_t     z_min  = this->slicing_parameters().object_print_z_min;
+        std::vector<float> top_zs { slice_zs.front() };
+        for (size_t layer_id = 1; layer_id < m_layers.size(); ++ layer_id) {
+            const Layer &lower = *m_layers[layer_id - 1];
+            const double raise = Layer::zaa_raise_height(print->config(), lower.height, m_layers[layer_id]->height);
+            top_zs.push_back(float(lower.print_z - z_min + raise - below_plane));
+        }
+        std::vector<std::vector<ExPolygons>> top_slices =
+            slices_to_regions(print->config(), *this, this->model_object()->volumes, *m_shared_regions, top_zs,
+                              slice_volumes_inner(print->config(), this->config(), this->trafo_centered(), this->model_object()->volumes,
+                                                  m_shared_regions->layer_ranges, top_zs, throw_on_cancel_callback),
+                              PrintObject::clip_multipart_objects, throw_on_cancel_callback);
+        drop_thin_top_zones(*this, top_slices, region_slices, zaa_raises, throw_on_cancel_callback);
+    }
 
     for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id) {
         std::vector<ExPolygons> &by_layer = region_slices[region_id];

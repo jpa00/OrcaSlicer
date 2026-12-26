@@ -363,6 +363,12 @@ static t_config_enum_values s_keys_map_IroningType {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(IroningType)
 
+static t_config_enum_values s_keys_map_ZaaType {
+    { "classic",        int(ZaaType::Classic) },
+    { "raise",          int(ZaaType::Raise) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(ZaaType)
+
 //BBS
 static t_config_enum_values s_keys_map_WallInfillOrder {
     { "inner wall/outer wall/infill",     int(WallInfillOrder::InnerOuterInfill) },
@@ -5416,12 +5422,31 @@ void PrintConfigDef::init_fff_params()
     def->mode     = comExpert;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("zaa_type", coEnum);
+    def->label    = L("Z contouring type");
+    def->category = L("Quality");
+    def->tooltip  = L("How Z contouring follows the model's top surface.\n"
+                      "Classic: slices each layer at the minimum Z height above its bottom, and lowers or "
+                      "slightly raises top surface lines within that layer. Walls are only lowered.\n"
+                      "Raise from layer below: slices as usual, but where the next layer would only fit a thin "
+                      "line on an upward-facing surface, leaves that spot to the layer below, whose lines, walls "
+                      "and gap fill included, rise by up to one more layer to meet the surface. Lines may also "
+                      "drop by up to half a layer. The printer's maximum and minimum layer heights limit how "
+                      "tall and how thin a line gets.");
+    def->enum_keys_map = &ConfigOptionEnum<ZaaType>::get_enum_values();
+    def->enum_values.push_back("classic");
+    def->enum_values.push_back("raise");
+    def->enum_labels.push_back(L("Classic"));
+    def->enum_labels.push_back(L("Raise from layer below"));
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionEnum<ZaaType>(ZaaType::Classic));
+
     def = this->add("zaa_minimize_perimeter_height", coFloat);
     def->label    = L("Minimize wall height angle");
     def->category = L("Quality");
     def->tooltip  = L("Reduce the height of top-surface perimeters to match the model edge height.\n"
                       "Affects perimeters with a slope greater than this angle (degrees).\n"
-                      "A reasonable value is 35. Set to 0 to disable.");
+                      "A reasonable value is 35. Set to 0 to disable. Classic Z contouring only.");
     def->sidetext = u8"°";	// degrees, don't need translation
     def->min      = 0;
     def->max      = 90;
@@ -5439,7 +5464,7 @@ void PrintConfigDef::init_fff_params()
     def->label    = L("Minimum Z height");
     def->category = L("Quality");
     def->tooltip  = L("Minimum Z-layer height.\n"
-                      "Also controls the slicing plane.");
+                      "Also controls the slicing plane. Classic Z contouring only.");
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
     def->min      = 0;
     def->max      = 100;
