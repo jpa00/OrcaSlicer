@@ -2250,6 +2250,13 @@ static void cluster_small_features(PrintObject &print_object, const std::functio
 // lower than the raise height above the layer's bottom, which is what a second slice at that height
 // tells apart. It is dropped only where the layer below has room for a full-width line to rise, as a
 // line that cannot rise would leave the surface lower than plain slicing does.
+// Where a slope eases through the steepest one that leaves that room, the step below is about a line
+// wide all along a contour, and the mesh's unevenness alone would tip the choice every few tenths of
+// a millimetre, leaving a ragged edge. So the choice is made in runs along the contour: dropped pieces
+// shorter than a run are kept, unless all of the thin spot is that small, and once a thin spot has a
+// run dropped, the rest of it goes too wherever the layer below has room for half a line. Half a line
+// is enough there: the lower layer's outer wall then lies wholly outside this layer's new edge, where
+// it rises all the way (see raise_mode_offset in ContourZ.cpp).
 static void drop_thin_top_zones(const PrintObject &print_object, const std::vector<std::vector<ExPolygons>> &top_slices,
                                 std::vector<std::vector<ExPolygons>> &region_slices, const std::vector<char> &raises,
                                 const std::function<void()> &throw_on_cancel)
@@ -2258,6 +2265,10 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
     const size_t num_layers = layers.size();
     // Slices of different slicing planes that differ by less than this are taken as the same.
     const float  same       = float(scale_(0.005));
+    // The shortest run along a contour that is dropped or kept, and the share of a line's width the
+    // layer below must have room for to drop the rest of a thin spot with a run dropped.
+    const double min_run    = scale_(2.);
+    const double gap_room   = 0.5;
 
     // The object's outline at each layer's slicing plane and at its raise plane.
     std::vector<ExPolygons> mid(num_layers), top(num_layers);
@@ -2283,8 +2294,10 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
                 line_width = std::max(line_width, double(region.flow(print_object, role, layers.back()->height).width()));
         }
 
+    // The first layer is never contoured (PrintObject::contour_z), so nothing is dropped from the second:
+    // the first layer's lines could not rise into the spot.
     std::vector<ExPolygons> dropped(num_layers);
-    tbb::parallel_for(tbb::blocked_range<size_t>(1, num_layers), [&](const tbb::blocked_range<size_t> &range) {
+    tbb::parallel_for(tbb::blocked_range<size_t>(std::min<size_t>(2, num_layers), num_layers), [&](const tbb::blocked_range<size_t> &range) {
         for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
             throw_on_cancel();
             const ExPolygons thin = diff_ex(mid[layer_id], offset_ex(top[layer_id], same));
@@ -2292,9 +2305,54 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
                 continue;
             // What the layer below leaves exposed once this layer's thin spots are gone, taking its own
             // thin spots as gone too.
-            const ExPolygons below   = layer_id == 1 ? mid[0] : intersection_ex(mid[layer_id - 1], offset_ex(top[layer_id - 1], same));
+            const ExPolygons below   = layer_id == 2 ? mid[1] : intersection_ex(mid[layer_id - 1], offset_ex(top[layer_id - 1], same));
             const ExPolygons exposed = diff_ex(below, top[layer_id]);
-            dropped[layer_id] = intersection_ex(thin, opening_ex(exposed, float(scale_(0.5 * line_width))));
+            ExPolygons       drop    = intersection_ex(thin, opening_ex(exposed, float(scale_(0.5 * line_width))));
+            if (drop.empty())
+                continue;
+            drop = intersection_ex(intersection_ex(thin, closing_ex(drop, float(0.5 * min_run))),
+                                   opening_ex(exposed, float(scale_(0.5 * gap_room * line_width))));
+            // A piece's outline runs along it and back.
+            const auto short_piece = [min_run](const ExPolygon &piece) { return piece.contour.length() < 2. * min_run; };
+            ExPolygons small_thin;
+            for (const ExPolygon &spot : thin)
+                if (short_piece(spot))
+                    small_thin.push_back(spot);
+            drop.erase(std::remove_if(drop.begin(), drop.end(), [&](const ExPolygon &piece) {
+                           return short_piece(piece) && intersection_ex(ExPolygons{ piece }, small_thin).empty();
+                       }), drop.end());
+            if (! drop.empty()) {
+                // The rest of each thin spot that keeps a run, however long the gaps.
+                std::vector<BoundingBox> drop_boxes;
+                for (const ExPolygon &piece : drop)
+                    drop_boxes.push_back(get_extents(piece));
+                ExPolygons with_run;
+                for (const ExPolygon &spot : thin) {
+                    const BoundingBox box = get_extents(spot);
+                    ExPolygons        near;
+                    for (size_t i = 0; i < drop.size(); ++ i)
+                        if (box.overlap(drop_boxes[i]))
+                            near.push_back(drop[i]);
+                    if (! near.empty() && ! intersection_ex(ExPolygons{ spot }, near).empty())
+                        with_run.push_back(spot);
+                }
+                drop = union_ex(drop, intersection_ex(with_run, opening_ex(exposed, float(scale_(0.5 * gap_room * line_width)))));
+            }
+            // A sliver of the layer that the drop cuts off and that is all thin spot goes with it. Left in,
+            // it prints nothing, or small feature clustering grows it back onto the layer, and the specks of
+            // the layers above onto that in turn.
+            if (! drop.empty()) {
+                const ExPolygons thin_grown = offset_ex(thin, float(SCALED_EPSILON));
+                const double     thin_area  = area(thin_grown);
+                ExPolygons       slivers;
+                for (ExPolygon &rest : diff_ex(mid[layer_id], drop))
+                    if (rest.area() <= thin_area && diff_ex(ExPolygons{ rest }, thin_grown).empty() &&
+                        ! intersection_ex(offset_ex(rest, float(2 * SCALED_EPSILON)), drop).empty())
+                        slivers.emplace_back(std::move(rest));
+                if (! slivers.empty())
+                    drop = union_ex(drop, slivers);
+            }
+            dropped[layer_id] = std::move(drop);
         }
     });
 
@@ -2302,8 +2360,17 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
         if (raises[region_id])
             tbb::parallel_for(tbb::blocked_range<size_t>(1, num_layers), [&](const tbb::blocked_range<size_t> &range) {
                 for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id)
-                    if (! dropped[layer_id].empty() && ! region_slices[region_id][layer_id].empty())
-                        region_slices[region_id][layer_id] = diff_ex(region_slices[region_id][layer_id], dropped[layer_id]);
+                    if (! dropped[layer_id].empty() && ! region_slices[region_id][layer_id].empty()) {
+                        ExPolygons kept = diff_ex(region_slices[region_id][layer_id], dropped[layer_id]);
+                        // Where a dropped spot runs along the outline, the cut leaves slivers next to nothing wide.
+                        const ExPolygons near_drop = offset_ex(dropped[layer_id], float(2 * SCALED_EPSILON));
+                        kept.erase(std::remove_if(kept.begin(), kept.end(), [&near_drop](const ExPolygon &piece) {
+                                       return piece.area() < sqr(scale_(0.05)) &&
+                                              std::any_of(near_drop.begin(), near_drop.end(), [&piece](const ExPolygon &near) {
+                                                  return near.contains(piece.contour.points.front()); });
+                                   }), kept.end());
+                        region_slices[region_id][layer_id] = std::move(kept);
+                    }
             });
 }
 

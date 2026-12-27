@@ -40,15 +40,37 @@ Such a spot is dropped from the layer when the layer below has room to raise a f
 the drop is limited to the opening, by half the widest wall or top line, of what the layer below leaves
 uncovered. A spot the layer below couldn't reach with a whole line stays in the layer, as dropping it
 would leave the surface lower than plain slicing. Vertical and steep sides have no such room, so they
-slice exactly as without Z contouring.
+slice exactly as without Z contouring. Nothing is dropped from the second layer: the first layer is
+never contoured, as it lies on the bed, so its lines couldn't rise into the spot.
+
+Where a slope eases through about one layer per line width, the step below is close to a line wide all
+along a contour, and the unevenness of the mesh alone would tip the choice back and forth every few
+tenths of a millimetre, leaving the layer's edge ragged. The choice is therefore made in runs along the
+contour, at least 2 mm long: a shorter dropped piece is kept, unless the thin spot is no bigger than that
+as a whole, and once a thin spot has a run dropped, the rest of it is dropped too wherever the layer
+below has room for half a line, however long the gaps between runs. Half a line is enough there, as the
+lower layer's outer wall then lies wholly outside the new edge, where it rises all the way (see
+Contouring). The edge thus only steps where one contour runs from a full line's room to less than half
+of one, which takes a real change of slope along it, not the mesh's unevenness. A sliver of the layer that the drop cuts off and that lies all within the
+thin spot is dropped with it. Left in, it would print nothing, or `small_feature_clustering` would grow
+it back onto the layer, and the specks of the layers above it in turn.
+
+### Walls under the top band
+
+With `only_one_wall_top`, the band of top surface a layer leaves along its edge is about a line wide, so
+inside the outer wall it is close to `min_width_top_surface`, and the mesh's unevenness takes it under that
+here and there. Where the band is cut, the inner walls of the area under the next layer run a short spur
+across it to the outer wall. So in raise mode `PerimeterGenerator` cuts only what is narrower than half that
+width.
 
 ### Contouring
 
 For a layer in raise mode, `make_contour_z` also contours solid infill and gap fill, since where nothing
 covers them they form the top. Each sample point:
 
-- under the next layer's outline stays at the layer top;
-- otherwise is moved to the top surface over it, clamped to between the lowering depth down and `s` up;
+- more than half a line under the next layer's outline stays at the layer top;
+- otherwise is moved to the top surface over it, clamped to between the lowering depth down and `s` up,
+  and faded out under the next layer (see below);
 - is left alone when the surface is far from the layer, as then it is not a top.
 
 Where the next layer lies closer than half a line to the point, it covers the uphill part of the line,
@@ -64,6 +86,12 @@ the line low instead would leave a groove a layer deep along every step. The dro
 sure the lines that rise have room: they lie in what the layer below leaves uncovered, at least a line
 wide.
 
+A line whose centre lies under the next layer still shows the part of it beyond that layer's outline.
+Its offset fades out linearly as the centre goes from the outline to half a line under it, so that a
+line running along the next layer's outline, which the mesh's unevenness moves back and forth across
+it, rises smoothly instead of in patches of full rise and none. Covering more of the line as it fades,
+the next layer gets about as much of it under its edge as of a line centred on its outline.
+
 The surface over a point is the first exit from the union of the object's parts that has air above it.
 A part resting on or sunk into another, like water on ground, is thus measured at its own top, and a
 point inside one part and under another is not taken for a top. Negative volumes and modifiers are not
@@ -76,6 +104,14 @@ uses raise mode, G-code tracks the highest Z printed in the current layer and tr
 above; the path at the destination then moves down to its own Z. The lift to that height comes after the
 retraction, so that the nozzle doesn't move while the filament is still pressed. A z-hop is added on top
 of the current height, so it clears the raised lines by its full amount.
+
+### G-code
+
+A contoured line changes height along its length, and its flow with it. Before a move whose height
+differs by more than 0.01 mm from the last declared one, the G-code declares the new height with the
+processor's height tag, so that the preview shows the line's own height, not its layer's.
+
+### Wipe
 
 In both modes the retraction wipe runs back over the line just printed. Since a contoured line isn't
 flat, the wipe first lifts to the highest of the line's points that lie within a nozzle diameter of the

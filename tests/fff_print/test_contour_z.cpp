@@ -13,9 +13,11 @@
 #include <vector>
 
 #include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCodeReader.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
@@ -131,6 +133,38 @@ double top_share_within_third_layer(const std::string &gcode, double inner, doub
 }
 
 double cone_surface(double rho, double height) { return height * (1. - rho / cone_radius); }
+
+// The cap of a sphere: its top `height` above a flat base, as `sectors` wedges in `rings` bands. Its
+// slope grows from flat at the pole to asin(base radius / sphere radius) at the base. Each vertex of
+// its top sits up to `roughness` off the sphere, as in a mesh from a modelling program.
+TriangleMesh make_dome(double sphere, double height, int sectors, int rings, double roughness)
+{
+    indexed_triangle_set its;
+    const double base = std::sqrt(height * (2. * sphere - height));
+    its.vertices.emplace_back(0.f, 0.f, float(height));
+    for (int ring = 1; ring <= rings; ++ ring) {
+        const double rho = base * ring / rings;
+        const double z   = ring == rings ? 0. : std::sqrt(sphere * sphere - rho * rho) - (sphere - height);
+        for (int sector = 0; sector < sectors; ++ sector) {
+            const double angle = 2. * PI * sector / sectors;
+            // A fixed pseudo-random offset, the same on every run.
+            const double noise = ring == rings ? 0. : roughness * std::sin(12.9898 * sector + 78.233 * ring);
+            its.vertices.emplace_back(float(rho * std::cos(angle)), float(rho * std::sin(angle)), float(z + noise));
+        }
+    }
+    const int bottom = int(its.vertices.size());
+    its.vertices.emplace_back(0.f, 0.f, 0.f);
+    const auto at = [sectors](int ring, int sector) { return 1 + (ring - 1) * sectors + sector % sectors; };
+    for (int sector = 0; sector < sectors; ++ sector) {
+        its.indices.emplace_back(0, at(1, sector), at(1, sector + 1));
+        for (int ring = 1; ring < rings; ++ ring) {
+            its.indices.emplace_back(at(ring, sector), at(ring + 1, sector), at(ring + 1, sector + 1));
+            its.indices.emplace_back(at(ring, sector), at(ring + 1, sector + 1), at(ring, sector + 1));
+        }
+        its.indices.emplace_back(bottom, at(rings, sector + 1), at(rings, sector));
+    }
+    return TriangleMesh(std::move(its));
+}
 
 // Calls visit for every extrusion path of an entity, loops and collections included.
 void for_each_path(const ExtrusionEntity &entity, const std::function<void(const ExtrusionPath &)> &visit)
@@ -416,4 +450,219 @@ TEST_CASE("Raising lines drops the thin spots of a shallow slope from the layer 
     CAPTURE(plain, raised);
     // Each layer above the first loses the outer half of its step, a ring half a step wide.
     CHECK(raised < plain - 0.2 * plain / (cone_height / layer_height));
+}
+
+TEST_CASE("Raising lines keeps a thin ledge in the second layer, as the first never rises", "[ContourZ]")
+{
+    // A ledge 0.07 mm over the 0.2 mm first layer, around a tower: the second layer overshoots it, but
+    // the first layer's lines, printed flat on the bed, cannot rise to meet it.
+    auto second_layer_area = [](bool zaa_enabled) {
+        TriangleMesh tower = make_cube(6., 6., 2.);
+        tower.translate(7., 7., 0.);
+        Print print;
+        Model model;
+        slice_parts({ make_cube(20., 20., 0.27), std::move(tower) }, contour_config(zaa_enabled, "raise"), print, model);
+        double area = 0.;
+        for (const ExPolygon &expoly : print.objects().front()->layers()[1]->lslices)
+            area += expoly.area();
+        return unscale<double>(unscale<double>(area));
+    };
+    const double plain  = second_layer_area(false);
+    const double raised = second_layer_area(true);
+    CAPTURE(plain, raised);
+    CHECK(plain > 350.);
+    CHECK(std::abs(raised - plain) < 0.001 * plain);
+}
+
+TEST_CASE("Raising lines drops a slope's thin spots in long runs, not in specks", "[ContourZ]")
+{
+    // A dome whose slope passes through the steepest one the layer below can rise onto: the step
+    // there is about a line wide, so the mesh's unevenness alone would tip the choice back and forth.
+    const TriangleMesh dome = make_dome(43., 1.7, 96, 48, 0.01);
+    auto slices_for = [&dome](bool zaa_enabled) {
+        Print print;
+        Model model;
+        slice_parts({ dome }, contour_config(zaa_enabled, "raise"), print, model);
+        std::vector<ExPolygons> slices;
+        for (const Layer *layer : print.objects().front()->layers())
+            slices.push_back(layer->lslices);
+        return slices;
+    };
+    const std::vector<ExPolygons> plain  = slices_for(false);
+    const std::vector<ExPolygons> raised = slices_for(true);
+    REQUIRE(plain.size() == raised.size());
+    size_t dropped_layers = 0;
+    for (size_t layer_id = 1; layer_id < plain.size(); ++ layer_id) {
+        // No sliver of the layer is left cut off by what is dropped.
+        CAPTURE(layer_id);
+        CHECK(raised[layer_id].size() <= plain[layer_id].size());
+        const ExPolygons dropped = diff_ex(plain[layer_id], raised[layer_id]);
+        if (dropped.empty())
+            continue;
+        ++ dropped_layers;
+        // A layer this small is its dome's top: all of it may be one short thin spot.
+        double outline = 0.;
+        for (const ExPolygon &expoly : plain[layer_id])
+            outline += unscale<double>(expoly.contour.length());
+        if (outline < 20.)
+            continue;
+        for (const ExPolygon &piece : dropped) {
+            // A dropped run's outline goes along the run and back.
+            const double length = 0.5 * unscale<double>(piece.contour.length());
+            CAPTURE(layer_id, length, dropped.size());
+            CHECK(length > 1.5);
+        }
+    }
+    CHECK(dropped_layers > 3);
+}
+
+TEST_CASE("Raising lines drops a dome's thin ring whole, not in arcs", "[ContourZ]")
+{
+    // On the layer whose step below is about a line wide, the mesh's unevenness gives some arcs of the
+    // ring room for a whole line and others a little less: the ring is dropped all round or not at all.
+    const TriangleMesh dome = make_dome(43., 1.7, 96, 48, 0.01);
+    auto slices_for = [&dome](bool zaa_enabled) {
+        Print print;
+        Model model;
+        slice_parts({ dome }, contour_config(zaa_enabled, "raise"), print, model);
+        std::vector<ExPolygons> slices;
+        for (const Layer *layer : print.objects().front()->layers())
+            slices.push_back(layer->lslices);
+        return slices;
+    };
+    const std::vector<ExPolygons> plain  = slices_for(false);
+    const std::vector<ExPolygons> raised = slices_for(true);
+    REQUIRE(plain.size() == raised.size());
+    constexpr int sectors = 72;
+    for (size_t layer_id = 1; layer_id < plain.size(); ++ layer_id) {
+        double outline = 0.;
+        for (const ExPolygon &expoly : plain[layer_id])
+            outline += unscale<double>(expoly.contour.length());
+        // The dome's top may be all one thin spot.
+        if (outline < 20.)
+            continue;
+        const ExPolygons dropped = diff_ex(plain[layer_id], raised[layer_id]);
+        if (dropped.empty())
+            continue;
+        // The sectors around the dome's axis the dropped ring reaches.
+        const Vec2d centre = get_extents(plain[layer_id]).center().cast<double>();
+        std::vector<char> reached(sectors, 0);
+        for (const ExPolygon &piece : dropped)
+            for (const Line &line : piece.contour.lines())
+                for (double t = 0.; t <= 1.; t += 0.05) {
+                    const Vec2d v = line.a.cast<double>() + t * (line.b - line.a).cast<double>() - centre;
+                    reached[std::min(sectors - 1, int((std::atan2(v.y(), v.x()) + M_PI) / (2. * M_PI) * sectors))] = 1;
+                }
+        CAPTURE(layer_id, dropped.size(), std::count(reached.begin(), reached.end(), 1), outline);
+        CHECK(std::count(reached.begin(), reached.end(), 1) == sectors);
+    }
+}
+
+TEST_CASE("An inner wall along the outline of the layer above rises smoothly, not in patches", "[ContourZ]")
+{
+    // On a dome the inner walls of some layers run right along the next layer's outline, which the
+    // mesh's unevenness moves back and forth across them.
+    Print print;
+    Model model;
+    slice_parts({ make_dome(43., 1.7, 96, 48, 0.01) }, contour_config(true, "raise"), print, model);
+    // Neighbouring points of a line lie at most a sample apart, 0.1 mm, where the dome's own slope
+    // changes a line's height by a few hundredths of a millimetre at most.
+    const double max_step = 0.04;
+    size_t       raised   = 0;
+    size_t       jumps    = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        for (const LayerRegion *region : layer->regions())
+            for_each_path(region->perimeters, [&](const ExtrusionPath &path) {
+                if (! path.z_contoured || path.role() != erPerimeter)
+                    return;
+                const Points3 &points = path.polyline.points;
+                for (size_t i = 1; i < points.size(); ++ i) {
+                    const double step = unscale<double>(std::abs(points[i].z() - points[i - 1].z()));
+                    const double run  = unscale<double>((points[i] - points[i - 1]).head<2>().cast<double>().norm());
+                    if (unscale<double>(points[i].z()) > 0.02)
+                        ++ raised;
+                    if (run < 0.15 && step > max_step) {
+                        CAPTURE(layer->id(), step, run);
+                        ++ jumps;
+                    }
+                }
+            });
+    CHECK(raised > 100);
+    CHECK(jumps == 0);
+}
+
+TEST_CASE("The top band along a dome layer's edge stays whole, with no inner wall spur across it", "[ContourZ]")
+{
+    // With one wall under the top surface, the band of top along each layer's edge is close to the minimum
+    // top surface width inside the outer wall, so the mesh's unevenness pinches it below that here and there.
+    Print print;
+    Model model;
+    slice_parts({ make_dome(43., 1.7, 96, 48, 0.01) },
+                contour_config(true, "raise", { { "wall_generator", "arachne" }, { "only_one_wall_top", "1" },
+                                                { "top_surface_expansion", "0" }, { "min_width_top_surface", "100%" } }),
+                print, model);
+    // A wall line, open or closed, its paths of each width together.
+    size_t      spurs = 0;
+    std::string where;
+    std::function<void(const Layer &, const ExtrusionEntity &)> visit = [&](const Layer &layer, const ExtrusionEntity &entity) {
+        if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection *>(&entity)) {
+            for (const ExtrusionEntity *e : collection->entities)
+                visit(layer, *e);
+            return;
+        }
+        if (entity.role() != erPerimeter)
+            return;
+        double length = 0.;
+        for_each_path(entity, [&length](const ExtrusionPath &path) { length += unscale<double>(path.polyline.length()); });
+        if (length < 1.) {
+            const Point p = entity.first_point();
+            where += "layer " + std::to_string(layer.id()) + " at " + std::to_string(unscale<double>(p.x())) + "," +
+                     std::to_string(unscale<double>(p.y())) + " length " + std::to_string(length) + "; ";
+            ++ spurs;
+        }
+    };
+    for (const Layer *layer : print.objects().front()->layers())
+        for (const LayerRegion *region : layer->regions())
+            visit(*layer, region->perimeters);
+    CAPTURE(where);
+    CHECK(spurs == 0);
+}
+
+TEST_CASE("Raised and lowered lines declare their height to the G-code viewer", "[ContourZ]")
+{
+    Print print;
+    Model model;
+    slice_parts({ make_cone(cone_radius, cone_height) }, contour_config(true, "raise"), print, model);
+    const std::string gcode = Test::gcode(print);
+    // The tags' wording depends on the printer, which exporting the G-code set.
+    const std::string height_tag = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height);
+    const std::string layer_tag  = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Layer_Change);
+    const auto        layers     = print.objects().front()->layers();
+    // Each extruding move's height is its layer's own plus how far its end sits above the layer's top.
+    int    layer_id = -1;
+    double declared = 0.;
+    size_t checked  = 0;
+    size_t raised   = 0;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        const std::string_view raw = line.raw();
+        if (raw.rfind(layer_tag, 0) == 0)
+            ++ layer_id;
+        else if (raw.rfind(height_tag, 0) == 0)
+            declared = std::stod(std::string(raw.substr(height_tag.size())));
+        else if (line.extruding(self) && line.dist_XY(self) > 0. && layer_id > 0 &&
+                 std::abs(line.new_Z(self) - layers[std::min(size_t(layer_id), layers.size() - 1)]->print_z) > 0.001) {
+            // A move off its layer's top is a contoured one.
+            REQUIRE(size_t(layer_id) < layers.size());
+            const Layer &layer  = *layers[layer_id];
+            const double height = layer.height + line.new_Z(self) - layer.print_z;
+            CAPTURE(layer_id, line.new_Z(self), height, declared);
+            CHECK_THAT(declared, Catch::Matchers::WithinAbs(height, 0.0105));
+            ++ checked;
+            if (height > layer.height + 0.02)
+                ++ raised;
+        }
+    });
+    CHECK(checked > 1000);
+    CHECK(raised > 100);
 }

@@ -123,31 +123,36 @@ static double slope_from_normal(const Eigen::Vector3d& normal)
 // the model surface over it or down to it.
 static double raise_mode_offset(const Layer &layer, const sla::IndexedMesh &mesh, const RaiseContext &raise, double half_width, const Vec2d &p)
 {
-    // How far the point lies outside the layer above, mm. A point under it is covered and stays at the
-    // layer's top. A line just outside rises even where part of its width lies under the layer above:
-    // that layer's outer wall, raised to about the same height, prints over the overlap, and a line kept
-    // low would leave a groove along each step.
+    // How far the point lies outside the layer above, mm, negative under it. A line just outside rises
+    // even where part of its width lies under the layer above: that layer's outer wall, raised to about
+    // the same height, prints over the overlap, and a line kept low would leave a groove along each step.
+    // Under the layer above, the offset fades out over half a line, so that a line running along that
+    // layer's outline doesn't jump between raised and level with each wobble of the outline.
     const double clearance = raise.upper ?
         unscale<double>(raise.upper->distance_from_lines<true>(Point(scaled<coord_t>(p.x()), scaled<coord_t>(p.y())))) :
         std::numeric_limits<double>::max();
-    if (clearance <= 0.)
+    if (clearance <= -half_width)
         return 0.;
     const std::optional<SurfaceHit> hit = top_surface_above(mesh, Vec3d(p.x(), p.y(), layer.slice_z + mesh.ground_level()));
     if (!hit)
         return 0.;
     // The surface's height over this layer's top.
     double d = hit->distance - (layer.print_z - layer.slice_z);
-    const double h = layer.height;
-    if (d < -h || d > raise.raise + 0.03)
-        // Too far from the surface: not a top surface here.
+    const double h     = layer.height;
+    const double slope = std::tan(slope_from_normal(hit->normal));
+    // Too far from the surface: not a top surface here. Under the layer above, the surface over the
+    // line's centre lies higher than over the outline by the slope.
+    if (d < -h || d > raise.raise + 0.03 + std::max(0., -clearance) * slope)
         return 0.;
     if (clearance < half_width)
         // The layer above covers the uphill part of the line, so only the part from its outline to the
         // line's downhill edge shows. Meet the surface in the middle of that part, which lies downhill of
         // the line's centre by half the covered width. On slopes steeper than a layer per line width,
         // where each layer's step is narrower than a line, this is most of a sloped top.
-        d -= 0.5 * (half_width - clearance) * std::tan(slope_from_normal(hit->normal));
-    return std::clamp(d, -raise.lower, raise.raise);
+        d -= 0.5 * (half_width - clearance) * slope;
+    d = std::clamp(d, -raise.lower, raise.raise);
+    // Fading, a line under the layer above pushes about as much under it as one centred on its outline.
+    return clearance < 0. ? d * (1. + clearance / half_width) : d;
 }
 
 static bool contour_extrusion_path(LayerRegion *region, const sla::IndexedMesh &mesh, const RaiseContext *raise, ExtrusionPath &path)

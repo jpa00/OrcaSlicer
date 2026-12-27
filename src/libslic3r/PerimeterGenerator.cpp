@@ -2781,7 +2781,13 @@ void PerimeterGenerator::process_arachne()
                     // ORCA: Expand the polygon with half the perimeter width in addition to the contracted amount,
                     // not the full perimeter width as PS does, to enable thin lettering to print on the top surface without nozzle collisions
                     // due to thin lines being generated
-                    top = offset2_ex(top, -top_surface_min_width, top_surface_min_width + float(perimeter_width * 0.85));
+                    // Raise-mode Z contouring leaves a band of top surface along the edge of each layer of a gentle slope,
+                    // about a line wide, so inside the outer wall it is close to the minimum width, which the mesh's
+                    // unevenness takes it under here and there. Cut there, the inner walls would run a spur across the band,
+                    // so in raise mode only what is under half the minimum width is cut.
+                    const float min_width = config->zaa_enabled && config->zaa_type == ZaaType::Raise ? 0.5f * top_surface_min_width
+                                                                                                       : top_surface_min_width;
+                    top = offset2_ex(top, -min_width, min_width + float(perimeter_width * 0.85));
 
                     // Get final top ExPolygons (bridges were excluded above, so they stay walled).
                     return intersection_ex(top, contour);

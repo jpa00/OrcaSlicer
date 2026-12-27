@@ -9937,6 +9937,21 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         sprintf(buf, ";%s%g\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height).c_str(), m_last_height);
         gcode += buf;
     }
+
+    // Z contouring makes a line thicker or thinner along its length, with its flow (extrusion_ratio
+    // below). Tell the G-code viewer each new height that differs from the last declared one by more
+    // than a hundredth of a millimetre; finer steps would only bloat the G-code.
+    const auto declare_contoured_height = [this, &path, effective_height](std::string &out, double z_diff) {
+        if (path.role() == erIroning)
+            return;
+        const float height = float(std::round(1000. * effective_height * (path.height + z_diff) / path.height) / 1000.);
+        if (std::abs(height - m_last_height) > 0.01f) {
+            m_last_height = height;
+            char tag[64];
+            sprintf(tag, ";%s%g\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height).c_str(), m_last_height);
+            out += tag;
+        }
+    };
     
     // Orca: Dynamic PA
     // Post processor flag generation code segment when option to emit only at role changes is enabled
@@ -10164,6 +10179,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         }
                         if (m_zaa_raise_travel)
                             m_contoured_top_z = std::max(m_contoured_top_z, z);
+                        declare_contoured_height(gcode, z_diff);
                         m_writer.extrude_to_xyz(gcode, Vec3d(dest2d.x(), dest2d.y(), z), e,
                                                 flow_description.empty() ? description : flow_description);
 
@@ -10374,6 +10390,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 }
                 if (m_zaa_raise_travel)
                     m_contoured_top_z = std::max(m_contoured_top_z, z);
+                declare_contoured_height(gcode, z_diff);
                 m_writer.extrude_to_xyz(gcode, Vec3d(dest2d.x(), dest2d.y(), z), e,
                                         flow_description.empty() ? description : flow_description);
             } else if (sloped == nullptr) {
