@@ -4,6 +4,7 @@
 #include <math.h>
 #include <limits>
 #include <cstdint>
+#include <functional>
 #include <stdio.h>
 #include <numeric>
 
@@ -336,6 +337,69 @@ static void insert_gap_fill(const ThickPolylines &gaps, const Flow &flow, Extrus
     entities = std::move(out);
 }
 
+// Butt-ended coverage leaves a notch wherever two path ends meet at an angle, wider on the outside of the turn: at the
+// seam of every concentric loop, which also stops seam_gap short of its start, and between the pieces of different
+// width that a variable-width loop is split into. A notch wide enough to survive gap fill's opening got a gap fill line
+// across the loop, a separate extrusion that leaves a bump on a top surface. The extruded lines' round ends fill such a
+// notch, so a gap they fill leaves nothing printable is dropped. Only ends that meet another end count: a free end, as
+// where lines of a monotonic fill stop at a slanted wall, keeps the gap fill beside it. Every other gap is kept whole:
+// cut by the round ends, a gap that runs past them would break up into more, smaller pieces.
+void Fill::drop_gaps_filled_by_line_ends(ExPolygons &gaps, const ExtrusionEntityCollection &extrusions, float min_width)
+{
+    if (gaps.empty())
+        return;
+    struct End { Point point; float radius; };
+    std::vector<const ExtrusionPath *> paths;
+    std::function<void(const ExtrusionEntity &)> collect = [&](const ExtrusionEntity &entity) {
+        if (const auto *path = dynamic_cast<const ExtrusionPath *>(&entity))
+            paths.push_back(path);
+        else if (const auto *multipath = dynamic_cast<const ExtrusionMultiPath *>(&entity))
+            for (const ExtrusionPath &path : multipath->paths)
+                paths.push_back(&path);
+        else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(&entity))
+            for (const ExtrusionPath &path : loop->paths)
+                paths.push_back(&path);
+        else if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection *>(&entity))
+            for (const ExtrusionEntity *child : collection->entities)
+                collect(*child);
+    };
+    collect(extrusions);
+    std::vector<End> ends;
+    for (size_t idx = 0; idx < paths.size(); ++idx) {
+        const ExtrusionPath &path = *paths[idx];
+        const Polyline       line = path.polyline.to_polyline();
+        if (line.size() < 2)
+            continue;
+        const Flow  flow   = is_bridge(path.role()) ? Flow::bridging_flow(path.width, 0.f) : Flow(path.width, path.height, 0.f);
+        const float radius = 0.5f * float(flow.scaled_spacing());
+        ends.push_back({ line.first_point(), radius });
+        ends.push_back({ line.last_point(), radius });
+    }
+    std::sort(ends.begin(), ends.end(), [](const End &a, const End &b) { return a.point.x() < b.point.x(); });
+    // The round end of each end that another end meets, within half a line: of another path, or the other end of
+    // its own, as at a loop's seam.
+    Polygons caps;
+    for (size_t a = 0; a < ends.size(); ++a) {
+        bool met = false;
+        for (size_t b = a + 1; b < ends.size() && ends[b].point.x() - ends[a].point.x() <= ends[a].radius && !met; ++b)
+            met = (ends[b].point - ends[a].point).cast<double>().norm() <= ends[a].radius;
+        for (size_t b = a; b > 0 && ends[a].point.x() - ends[b - 1].point.x() <= ends[a].radius && !met; --b)
+            met = (ends[b - 1].point - ends[a].point).cast<double>().norm() <= ends[a].radius;
+        if (met)
+            polygons_append(caps, offset(Polyline(ends[a].point, ends[a].point + Point(1, 0)), ends[a].radius + 10.f,
+                                         DefaultJoinType, DefaultMiterLimit, etOpenRound));
+    }
+    if (caps.empty())
+        return;
+    Polygons covered = extrusions.polygons_covered_by_spacing(10.f);
+    append(covered, std::move(caps));
+    gaps.erase(std::remove_if(gaps.begin(), gaps.end(), [&](const ExPolygon &gap) {
+        const BoundingBox box = get_extents(gap);
+        return opening_ex(diff_ex(gap, ClipperUtils::clip_clipper_polygons_with_subject_bbox(covered, box.inflated(scale_(1.)))),
+                          0.5f * min_width).empty();
+    }), gaps.end());
+}
+
 // Orca: Dedicated function to calculate gap fill lines for the provided surface, according to the print object parameters
 // and append them to the out ExtrusionEntityCollection.
 void Fill::_create_gap_fill(const Surface* surface, const FillParams& params, ExtrusionEntityCollection* out){
@@ -361,6 +425,7 @@ void Fill::_create_gap_fill(const Surface* surface, const FillParams& params, Ex
         ExPolygons gaps_ex = diff_ex(
                                      opening_ex(gapfill_areas, float(min / 2.)),
                                      offset2_ex(gapfill_areas, -float(max / 2.), float(max / 2. + ClipperSafetyOffset)));
+        drop_gaps_filled_by_line_ends(gaps_ex, *out, float(min));
         //BBS: sort the gap_ex to avoid mess travel
         Points ordering_points;
         ordering_points.reserve(gaps_ex.size());

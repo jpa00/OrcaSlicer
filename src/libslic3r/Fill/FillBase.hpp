@@ -249,6 +249,10 @@ protected:
     // and append them to the out ExtrusionEntityCollection.
     void _create_gap_fill(const Surface* surface, const FillParams& params, ExtrusionEntityCollection* out);
 
+    // Drops the gaps the round ends of the extrusions fill where two ends meet, leaving nothing min_width wide: the
+    // notches butt-ended coverage leaves at seams and joints, where gap fill would print a short line across the path.
+    static void drop_gaps_filled_by_line_ends(ExPolygons &gaps, const ExtrusionEntityCollection &extrusions, float min_width);
+
 public:
     static void connect_infill(Polylines &&infill_ordered, const ExPolygon &boundary, Polylines &polylines_out, const double spacing, const FillParams &params);
     static void connect_infill(Polylines &&infill_ordered, const Polygons &boundary, const BoundingBox& bbox, Polylines &polylines_out, const double spacing, const FillParams &params);

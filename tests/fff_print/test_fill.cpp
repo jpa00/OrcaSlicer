@@ -2797,3 +2797,31 @@ TEST_CASE("Gap fill of a fill that keeps its order prints after the extrusions i
     REQUIRE(gap_fills > 0);
     CHECK(before == 0);
 }
+
+TEST_CASE("Concentric top and bottom surfaces get no gap fill across their loops", "[Fill][Regression]")
+{
+    // Where a loop's seam, or a joint between its pieces of different width, turns a corner, the outside of the
+    // turn is printed by the lines' round ends. Gap fill must not see a gap there and fill it with a short line
+    // across the loop, printed on its own: on a shallow cone the seams line up into rows of such bumps.
+    const TriangleMesh mesh      = GENERATE(make_cone(10., 1.6), make_cylinder(10., 2., PI / 4.));
+    const std::string  generator = GENERATE("classic", "arachne");
+    Print print;
+    Slic3r::Test::init_and_process_print({ mesh }, print,
+                                        { { "top_surface_pattern", "concentric" },
+                                          { "bottom_surface_pattern", "concentric" },
+                                          { "wall_generator", generator },
+                                          { "gap_fill_target", "topbottom" },
+                                          { "filter_out_gap_fill", 0 },
+                                          { "layer_height", 0.2 },
+                                          { "top_shell_layers", 3 },
+                                          { "bottom_shell_layers", 3 } });
+    // A line across a loop is at most a line wide (0.42 mm loops here); the gaps along the loops are longer.
+    int across = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        for (const LayerRegion *layerm : layer->regions())
+            for (const ExtrusionEntity *entity : layerm->fills.flatten().entities)
+                if (entity->role() == erGapFill && entity->length() < scale_(0.6))
+                    ++across;
+    INFO(generator << " walls, " << mesh.facets_count() << " facets");
+    CHECK(across == 0);
+}

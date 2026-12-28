@@ -3851,6 +3851,7 @@ Polylines FillMonotonicLines::fill_surface(const Surface *surface, const FillPar
         ExPolygons gaps_ex = diff_ex(
             opening_ex(gapfill_areas, float(min / 2.)),
             offset2_ex(gapfill_areas, -float(max / 2.), float(max / 2. + ClipperSafetyOffset)));
+        drop_gaps_filled_by_line_ends(gaps_ex, *coll_nosort, float(min));
         //BBS: sort the gap_ex to avoid mess travel
         Points ordering_points;
         ordering_points.reserve(gaps_ex.size());
