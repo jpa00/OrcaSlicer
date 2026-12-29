@@ -1156,11 +1156,13 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_line("ironing_speed", has_ironing || has_support_ironing, -1, _L("Enable ironing or support ironing to edit ironing speed."));
 
     bool has_zaa = config->opt_bool("zaa_enabled");
-    for (auto el : {"zaa_type", "zaa_minimize_perimeter_height", "zaa_min_z", "zaa_dont_alternate_fill_direction", "ironing_expansion"})
+    for (auto el : {"zaa_type", "zaa_raise_full_share", "zaa_minimize_perimeter_height", "zaa_min_z", "zaa_dont_alternate_fill_direction", "ironing_expansion"})
         toggle_line(el, has_zaa, -1, _L("Enable Z contouring to use this setting."));
     if (has_zaa && config->opt_enum<ZaaType>("zaa_type") == ZaaType::Raise)
         for (auto el : {"zaa_min_z", "zaa_minimize_perimeter_height"})
             toggle_line(el, false, -1, _L("Only classic Z contouring uses this setting."));
+    if (has_zaa && config->opt_enum<ZaaType>("zaa_type") != ZaaType::Raise)
+        toggle_line("zaa_raise_full_share", false, -1, _L("Only Z contouring that raises from the layer below uses this setting."));
 
     bool have_sequential_printing = (config->opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject);
     // for (auto el : { "extruder_clearance_radius", "extruder_clearance_height_to_rod", "extruder_clearance_height_to_lid" })

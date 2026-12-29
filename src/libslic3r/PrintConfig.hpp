@@ -1683,6 +1683,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     // Orca: Z Anti-Aliasing (aka Z Contouring)
     ((ConfigOptionBool, zaa_enabled))
     ((ConfigOptionEnum<ZaaType>, zaa_type))
+    ((ConfigOptionPercent, zaa_raise_full_share))
     ((ConfigOptionBool, zaa_dont_alternate_fill_direction))
     ((ConfigOptionFloat, zaa_min_z))
     ((ConfigOptionFloat, zaa_minimize_perimeter_height))

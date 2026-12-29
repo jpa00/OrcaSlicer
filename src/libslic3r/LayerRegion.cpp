@@ -607,7 +607,57 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
     Surfaces bottoms = expand_merge_surfaces(this->fill_surfaces.surfaces, stBottom, expansion_zones, closing_radius);
 
     expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_top, expansion_step, max_nr_expansion_steps);
-    Surfaces tops = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, expansion_zones, closing_radius);
+    Surfaces tops;
+    if (this->region().config().zaa_enabled && this->region().config().zaa_type == ZaaType::Raise) {
+        // On a gentle slope, raise-mode Z contouring leaves each layer's visible top a band between the next layer's
+        // edge and its own outline. Grown into the solid shell under the next layer, a band at least a line wide gets
+        // concentric loops spaced across the grown area, one of which straddles the next layer's edge: its middle is
+        // under the next layer, so it does not rise, and the strip of it outside that edge is a groove. So where a top
+        // is at least a line wide it gets a fill of its own, whose loops start at the next layer's edge. Narrower
+        // parts could not be filled on their own and grow as before, which keeps their outermost loop, the one that
+        // shows, against the layer's wall. Tops still grow over the sparse infill.
+        const float spacing = float(this->flow(frTopSolidInfill).scaled_spacing());
+        ExPolygons  top_src = fill_surfaces_extract_expolygons(this->fill_surfaces.surfaces, { stTop }, layer_thickness);
+        this->fill_surfaces.remove_types({ stTop });
+        // Only the narrow parts along the shell grow: others, like the corners the opening rounds off or a wide
+        // top's narrow tip, have no shell to grow into, and stay with the wide top.
+        ExPolygons narrow = diff_ex(top_src, offset(opening_ex(top_src, 0.5f * spacing), 0.5f * spacing));
+        {
+            const Polygons shell_reach = offset(expansion_zones[0].expolygons, scaled<float>(0.05));
+            narrow.erase(std::remove_if(narrow.begin(), narrow.end(), [&shell_reach](const ExPolygon &expoly) {
+                return intersection(to_polygons(expoly), shell_reach).empty();
+            }), narrow.end());
+        }
+        ExPolygons wide = diff_ex(top_src, narrow);
+        Surface top_templ(stTop, {});
+        top_templ.thickness = layer_thickness;
+        this->fill_surfaces.append(std::move(narrow), top_templ);
+        std::vector<ExpansionZone> into_shell { std::move(expansion_zones[0]) };
+        for (Surface &grown : expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, into_shell, closing_radius))
+            wide.emplace_back(std::move(grown.expolygon));
+        expansion_zones[0] = std::move(into_shell.front());
+        // Bits of shell left too thin for a line of their own, like a pocket under a speck of the next layer
+        // that its walls don't reach, would print as nothing: a wide top takes those it touches.
+        ExPolygons thin_shell;
+        expansion_zones[0].expolygons.erase(std::remove_if(expansion_zones[0].expolygons.begin(), expansion_zones[0].expolygons.end(),
+            [spacing, &thin_shell](ExPolygon &expoly) {
+                if (! opening_ex(ExPolygons{ expoly }, 0.5f * spacing).empty())
+                    return false;
+                thin_shell.emplace_back(std::move(expoly));
+                return true;
+            }), expansion_zones[0].expolygons.end());
+        this->fill_surfaces.remove_types({ stTop });
+        this->fill_surfaces.append(union_ex(wide), top_templ);
+        std::vector<ExpansionZone> into_thin_shell { ExpansionZone{ std::move(thin_shell), expansion_zones[0].parameters } };
+        Surfaces with_thin_shell = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, into_thin_shell, closing_radius);
+        this->fill_surfaces.remove_types({ stTop });
+        this->fill_surfaces.append(std::move(with_thin_shell));
+        append(expansion_zones[0].expolygons, std::move(into_thin_shell.front().expolygons));
+        std::vector<ExpansionZone> into_sparse { std::move(expansion_zones[1]) };
+        tops               = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, into_sparse, closing_radius);
+        expansion_zones[1] = std::move(into_sparse.front());
+    } else
+        tops = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, expansion_zones, closing_radius);
 
     // turn too small internal regions into solid regions according to the user setting
     if (!this->layer()->object()->print()->config().spiral_mode && this->region().config().sparse_infill_density.value > 0) {

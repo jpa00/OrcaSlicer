@@ -628,6 +628,64 @@ TEST_CASE("The top band along a dome layer's edge stays whole, with no inner wal
     CHECK(spurs == 0);
 }
 
+TEST_CASE("A slope's top band keeps its concentric loops off the layer above, so they start at its edge", "[ContourZ]")
+{
+    // On a 5.7 degree cone each layer steps out by a millimetre, so with one wall under the top surface the
+    // band of top along each layer's edge is wider than a line. Grown into the solid shell under the next layer,
+    // as plain slicing does, its loops would be spaced across the grown area, and one straddles that layer's edge.
+    auto loop_points_under_layer_above = [](bool zaa_enabled) {
+        Print print;
+        Model model;
+        slice_parts({ make_cone(cone_radius, cone_height) },
+                    contour_config(zaa_enabled, "raise", { { "wall_generator", "arachne" }, { "only_one_wall_top", "1" },
+                                                           { "top_surface_pattern", "concentric" }, { "top_surface_expansion", "0" } }),
+                    print, model);
+        size_t under = 0;
+        for (const Layer *layer : print.objects().front()->layers()) {
+            if (layer->upper_layer == nullptr)
+                continue;
+            // Under the layer above by more than a tenth of a millimetre.
+            const ExPolygons covered = offset_ex(layer->upper_layer->lslices, -scaled<float>(0.1));
+            for (const LayerRegion *region : layer->regions())
+                for_each_path(region->fills, [&](const ExtrusionPath &path) {
+                    if (path.role() == erTopSolidInfill)
+                        for (const Point3 &p : path.polyline.points)
+                            under += size_t(std::any_of(covered.begin(), covered.end(), [&p](const ExPolygon &expoly) {
+                                return expoly.contains(Point(p.x(), p.y()));
+                            }));
+                });
+        }
+        return under;
+    };
+    const size_t plain  = loop_points_under_layer_above(false);
+    const size_t raised = loop_points_under_layer_above(true);
+    CAPTURE(plain, raised);
+    CHECK(plain > 100);
+    CHECK(raised == 0);
+}
+
+TEST_CASE("A lower full-rise share lets the inner walls just under the next layer's edge rise", "[ContourZ]")
+{
+    // On an 11 degree cone each layer steps out by half a millimetre, a little more than a line, so each
+    // layer's inner wall lies mostly under the next layer and only a strip of it shows.
+    auto inner_wall_rise = [](const std::string &share) {
+        Print print;
+        Model model;
+        slice_parts({ make_cone(cone_radius, 4.) }, contour_config(true, "raise", { { "zaa_raise_full_share", share } }), print, model);
+        double rise = 0.;
+        for_each_contoured_point(print, [&rise](const Layer &, const ExtrusionPath &path, double dz) {
+            CHECK(dz <= raise_height + EPSILON);
+            if (path.role() == erPerimeter)
+                rise += std::max(0., dz);
+        });
+        return rise;
+    };
+    const double faded = inner_wall_rise("50%");
+    const double full  = inner_wall_rise("20%");
+    CAPTURE(faded, full);
+    CHECK(full > 1.5 * faded);
+}
+
 TEST_CASE("Raised and lowered lines declare their height to the G-code viewer", "[ContourZ]")
 {
     Print print;

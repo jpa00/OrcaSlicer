@@ -9452,6 +9452,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     if (path.z_contoured && !path.polyline.lines().empty()) {
         double current_z = m_writer.get_position().z();
         double first_z = unscale_(path.polyline.lines().begin()->a.z()) + m_nominal_z;
+        // The path's first point is extruded at this height too, so travels must clear it as well as its ends.
+        if (m_zaa_raise_travel)
+            m_contoured_top_z = std::max(m_contoured_top_z, first_z);
         if (GCodeFormatter::quantize_xyz(first_z, m_config.high_precision_gcode.value) !=
             GCodeFormatter::quantize_xyz(current_z, m_config.high_precision_gcode.value)) {
             gcode += m_writer.travel_to_z(first_z, "set Z for contouring", true);

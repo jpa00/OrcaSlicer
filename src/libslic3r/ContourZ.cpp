@@ -34,6 +34,8 @@ struct RaiseContext
     double raise = 0.;
     // How far a line may drop below the layer's top, mm.
     double lower = 0.;
+    // The share of a line's width that must show beside the layer above for the line to rise fully.
+    double full_rise_share = 0.5;
 };
 
 static void contour_extrusion_entity(LayerRegion *region, const sla::IndexedMesh &mesh, const RaiseContext *raise, ExtrusionEntity *extr);
@@ -126,8 +128,10 @@ static double raise_mode_offset(const Layer &layer, const sla::IndexedMesh &mesh
     // How far the point lies outside the layer above, mm, negative under it. A line just outside rises
     // even where part of its width lies under the layer above: that layer's outer wall, raised to about
     // the same height, prints over the overlap, and a line kept low would leave a groove along each step.
-    // Under the layer above, the offset fades out over half a line, so that a line running along that
-    // layer's outline doesn't jump between raised and level with each wobble of the outline.
+    // Under the layer above, the offset fades out until the line no longer shows, so that a line running along
+    // that layer's outline doesn't jump between raised and level with each wobble of the outline. By default
+    // it fades from half the line showing; zaa_raise_full_share lets a line further under rise fully, where the
+    // layer above then prints onto it.
     const double clearance = raise.upper ?
         unscale<double>(raise.upper->distance_from_lines<true>(Point(scaled<coord_t>(p.x()), scaled<coord_t>(p.y())))) :
         std::numeric_limits<double>::max();
@@ -151,8 +155,10 @@ static double raise_mode_offset(const Layer &layer, const sla::IndexedMesh &mesh
         // where each layer's step is narrower than a line, this is most of a sloped top.
         d -= 0.5 * (half_width - clearance) * slope;
     d = std::clamp(d, -raise.lower, raise.raise);
-    // Fading, a line under the layer above pushes about as much under it as one centred on its outline.
-    return clearance < 0. ? d * (1. + clearance / half_width) : d;
+    // Fading from half the line showing, a line under the layer above pushes about as much under it as one
+    // centred on its outline.
+    const double shown = (half_width + clearance) / (2. * half_width);
+    return shown < raise.full_rise_share ? d * shown / raise.full_rise_share : d;
 }
 
 static bool contour_extrusion_path(LayerRegion *region, const sla::IndexedMesh &mesh, const RaiseContext *raise, ExtrusionPath &path)
@@ -384,6 +390,7 @@ void Layer::make_contour_z(const sla::IndexedMesh &mesh)
                                                        this->upper_layer != nullptr ? this->upper_layer->height : this->height);
                 raise->lower = Layer::zaa_lowering_depth(print_config, this->height);
             }
+            raise->full_rise_share = std::clamp(config.zaa_raise_full_share.get_abs_value(1.), 0.01, 0.5);
             handle_extrusion_collection(region, mesh, &*raise, region->fills,
                                         {erTopSolidInfill, erSolidInfill, erGapFill, erIroning, erPerimeter, erExternalPerimeter, erMixed});
             handle_extrusion_collection(region, mesh, &*raise, region->perimeters, {erPerimeter, erExternalPerimeter, erGapFill, erMixed});

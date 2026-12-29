@@ -5441,6 +5441,21 @@ void PrintConfigDef::init_fff_params()
     def->mode     = comExpert;
     def->set_default_value(new ConfigOptionEnum<ZaaType>(ZaaType::Classic));
 
+    def = this->add("zaa_raise_full_share", coPercent);
+    def->label    = L("Full rise from shown width");
+    def->category = L("Quality");
+    def->tooltip  = L("Raise from layer below only. A line partly under the next layer rises in proportion to how much "
+                      "of its width shows beside that layer, and rises fully once this share of its width shows. "
+                      "On gentle slopes, where each layer steps out by a little more than a line, the inner wall just "
+                      "under the next layer's edge stays low and leaves a narrow groove beside each step. A lower "
+                      "value lets that wall rise and closes the groove, but the next layer then prints onto the "
+                      "raised wall and is squeezed thinner there.");
+    def->sidetext = "%";
+    def->min      = 1;
+    def->max      = 50;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionPercent(50));
+
     def = this->add("zaa_minimize_perimeter_height", coFloat);
     def->label    = L("Minimize wall height angle");
     def->category = L("Quality");

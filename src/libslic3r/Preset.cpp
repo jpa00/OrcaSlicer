@@ -1524,6 +1524,7 @@ static std::vector<std::string> s_Preset_print_options{
     // Z Anti-Aliasing (ZAA)
     "zaa_enabled",
     "zaa_type",
+    "zaa_raise_full_share",
     "zaa_minimize_perimeter_height",
     "zaa_dont_alternate_fill_direction",
     "zaa_min_z",

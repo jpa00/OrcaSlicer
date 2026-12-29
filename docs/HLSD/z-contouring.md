@@ -63,6 +63,19 @@ here and there. Where the band is cut, the inner walls of the area under the nex
 across it to the outer wall. So in raise mode `PerimeterGenerator` cuts only what is narrower than half that
 width.
 
+### Top band fill
+
+Plain slicing grows each top surface into the solid shell under it (`LayerRegion::process_external_surfaces`),
+and a concentric fill then spaces its loops across the grown area. On a gentle slope the top is a band
+between the next layer's outline and the layer's own, and one of those loops straddles the next layer's
+outline: its middle lies under that layer, so it does not rise, and the strip of it outside the outline is
+a groove. In raise mode the parts of a top at least a line wide are not grown into the shell, so their loops
+start at the next layer's outline. Narrower parts along the shell could not be filled on their own and grow
+as before, which keeps their outermost loop, the one that shows, against the layer's wall; narrow parts
+with no shell beside them, like a wide top's corners and tips, stay with it. Bits of shell too thin for a
+line of their own, which would print as nothing, join the wide top they touch. Tops still grow over sparse
+infill.
+
 ### Contouring
 
 For a layer in raise mode, `make_contour_z` also contours solid infill and gap fill, since where nothing
@@ -87,10 +100,17 @@ sure the lines that rise have room: they lie in what the layer below leaves unco
 wide.
 
 A line whose centre lies under the next layer still shows the part of it beyond that layer's outline.
-Its offset fades out linearly as the centre goes from the outline to half a line under it, so that a
-line running along the next layer's outline, which the mesh's unevenness moves back and forth across
-it, rises smoothly instead of in patches of full rise and none. Covering more of the line as it fades,
-the next layer gets about as much of it under its edge as of a line centred on its outline.
+Its offset fades out linearly with the share of its width that shows, from `zaa_raise_full_share` (50% by
+default, the centre on the outline) to none, so that a line running along the next layer's outline, which
+the mesh's unevenness moves back and forth across it, rises smoothly instead of in patches of full rise and
+none. At 50%, covering more of the line as it fades, the next layer gets about as much of it under its edge
+as of a line centred on its outline.
+
+Where each layer steps out by a little more than a line (about 8 to 10 degrees at 0.08 mm layers and 0.42 mm
+lines), the inner wall lies mostly under the next layer and only a strip of it shows beside the outer wall.
+At 50% it barely rises, and that strip is a narrow groove beside each step. A lower share lets it rise, but
+the next layer's outer wall then prints onto the raised wall over most of its width and is squeezed thinner
+there; whether the squeezed plastic fills the groove or bulges is for a print to tell, hence a setting.
 
 The surface over a point is the first exit from the union of the object's parts that has air above it.
 A part resting on or sunk into another, like water on ground, is thus measured at its own top, and a
@@ -101,8 +121,9 @@ part of the mesh the rays hit.
 
 Lines raised above the layer's height stand in the way of travel within the same layer. When any region
 uses raise mode, G-code tracks the highest Z printed in the current layer and travels at that height or
-above; the path at the destination then moves down to its own Z. The lift to that height comes after the
-retraction, so that the nozzle doesn't move while the filament is still pressed. A z-hop is added on top
+above; the path at the destination then moves down to its own Z. A contoured path's first point counts as
+well as its line ends. The lift to that height comes after the retraction, so that the nozzle doesn't move
+while the filament is still pressed. A z-hop is added on top
 of the current height, so it clears the raised lines by its full amount.
 
 ### G-code
