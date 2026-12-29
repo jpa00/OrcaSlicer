@@ -3124,6 +3124,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("min_bead_width", "quality_settings_wall_generator#minimum-wall-width");
         optgroup->append_single_option_line("min_feature_size", "quality_settings_wall_generator#minimum-feature-size");
         optgroup->append_single_option_line("small_feature_clustering", "quality_settings_wall_generator#small-feature-clustering");
+        optgroup->append_single_option_line("small_feature_lone_tips", "quality_settings_wall_generator#print-lone-tips");
         optgroup->append_single_option_line("min_length_factor", "quality_settings_wall_generator#minimum-wall-length");
         optgroup->append_single_option_line("wall_maximum_resolution", "quality_settings_wall_generator#maximum-wall-resolution");
         optgroup->append_single_option_line("wall_maximum_deviation", "quality_settings_wall_generator#maximum-wall-deviation");

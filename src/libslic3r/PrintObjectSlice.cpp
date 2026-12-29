@@ -1085,6 +1085,26 @@ static bool prints_nothing(const ExPolygon &island, const Flow &flow, float min_
     return true;
 }
 
+// Whether the Arachne wall generator prints anything of an island, run as PerimeterGenerator::process_arachne runs it: the
+// island simplified, shrunk for the outer wall (precise_outer_wall included), with the region's wall count and flows. Unlike
+// prints_nothing, this also sees the single line of a small round island dropped for being shorter than the minimum wall
+// length.
+static bool arachne_prints(const ExPolygon &island, const Flow &outer, const Flow &inner, const PrintRegionConfig &config,
+                           const PrintConfig &print_config, const Arachne::WallToolPathsParams &params, coordf_t layer_height)
+{
+    const double  resolution = scaled<double>(std::max(print_config.resolution.value, EPSILON)) *
+                              (print_config.enable_arc_fitting.value == ArcFittingMode::Enabled ? 0.2 : 1.);
+    const bool    precise    = config.precise_outer_wall && config.wall_sequence == WallSequence::InnerOuter;
+    const coord_t inset      = (outer.scaled_width() - outer.scaled_spacing()) / 2;
+    const Polygons outline   = to_polygons(offset_ex(island.simplify_p(resolution), -float(precise ? 2 * inset : inset)));
+    if (outline.empty())
+        return false;
+    Arachne::WallToolPaths paths(outline, outer.scaled_spacing(), inner.scaled_spacing(), size_t(std::max(config.wall_loops.value, 1)),
+                                 precise ? -inset : 0, layer_height, params);
+    const std::vector<Arachne::VariableWidthLines> &toolpaths = paths.getToolPaths();
+    return std::any_of(toolpaths.begin(), toolpaths.end(), [](const Arachne::VariableWidthLines &lines) { return !lines.empty(); });
+}
+
 // paint_unprintable_areas: color painting can cut an island of a layer into areas of different filaments that the wall
 // generator prints nothing of, each on its own (see prints_nothing), though it would print the island as a whole. Such
 // an area goes to another filament of its island: to one that prints and that it touches, directly or through other
@@ -2039,25 +2059,39 @@ bool apply_fuzzy_skin_segmentation(PrintObject &print_object, ThrowOnCancel thro
 // clustering distance between such islands and the model around them, and keeps what that makes printable, in the region
 // of the island it grows from. An island takes part only where it stands on what prints of the layer below, so that no
 // clump starts in the air above a stem or a peak that does not print. The rest of the layer is left as it is.
-static void cluster_small_features(PrintObject &print_object, const std::function<void()> &throw_on_cancel)
+// small_feature_lone_tips: a standing island that this leaves unprintable, such as the tip of a lone spike, is grown just
+// enough to print, so the spike rises to its full height at the minimum wall width.
+// What is added is returned by layer, not applied: see apply_small_feature_additions.
+struct SmallFeatureAddition
+{
+    size_t     region_idx; // The region of the island it grows from.
+    ExPolygon  source;     // That island.
+    ExPolygons added;
+};
+static std::vector<std::vector<SmallFeatureAddition>> cluster_small_features(PrintObject &print_object, const std::function<void()> &throw_on_cancel)
 {
     const PrintObjectConfig                         &object_config = print_object.config();
     const PrintConfig                               &print_config  = print_object.print()->config();
     const std::vector<std::unique_ptr<PrintRegion>> &all_regions   = print_object.shared_regions()->all_regions;
     if (object_config.wall_generator.value != PerimeterGeneratorType::Arachne ||
         std::none_of(all_regions.begin(), all_regions.end(),
-                     [](const std::unique_ptr<PrintRegion> &region) { return region->config().small_feature_clustering.value > 0.; }))
-        return;
+                     [](const std::unique_ptr<PrintRegion> &region) {
+                         return region->config().small_feature_clustering.value > 0. || region->config().small_feature_lone_tips.value;
+                     }))
+        return {};
     const double nozzle = *std::min_element(print_config.nozzle_diameter.values.begin(), print_config.nozzle_diameter.values.end());
 
     struct Piece { const ExPolygon *expolygon; BoundingBox box; size_t region_idx; bool prints; };
     struct LayerPieces {
         float                   min_feature;
         std::vector<Flow>       flows;
+        std::vector<Flow>       inner_flows; // Of each region's inner walls.
         std::vector<float>      radii; // Of each region's clustering, 0 where it is off.
+        std::vector<char>       lone_tips; // Of each region.
         std::vector<Piece>      pieces;
-        std::vector<size_t>     lost;      // The pieces that print nothing, where clustering is on, and that no piece of another region touches.
+        std::vector<size_t>     lost;      // The pieces that print nothing, where clustering or lone tips are on, and that no piece of another region touches.
         std::vector<ExPolygons> additions; // Of each region.
+        std::vector<SmallFeatureAddition> placed; // The same, with the island each grows from.
     };
     std::vector<LayerPieces> layers(print_object.layer_count());
     // What prints of an island is where it is thicker than min_feature_size once shrunk to the outer wall spacing:
@@ -2077,13 +2111,16 @@ static void cluster_small_features(PrintObject &print_object, const std::functio
             for (size_t region_idx = 0; region_idx < layer.regions().size(); ++region_idx) {
                 const LayerRegion *layerm = layer.regions()[region_idx];
                 out.flows.emplace_back(layerm->flow(frExternalPerimeter));
+                out.inner_flows.emplace_back(layerm->flow(frPerimeter));
                 out.radii.emplace_back(scaled<float>(layerm->region().config().small_feature_clustering.value * 0.01 * nozzle) / 2.f);
+                out.lone_tips.emplace_back(layerm->region().config().small_feature_lone_tips.value);
                 for (const Surface &surface : layerm->slices.surfaces)
                     out.pieces.push_back({ &surface.expolygon, get_extents(surface.expolygon.contour), region_idx, true });
             }
             for (size_t i = 0; i < out.pieces.size(); ++i) {
                 Piece &piece = out.pieces[i];
-                if (out.radii[piece.region_idx] <= 0.f || !prints_nothing(*piece.expolygon, out.flows[piece.region_idx], out.min_feature))
+                if ((out.radii[piece.region_idx] <= 0.f && !out.lone_tips[piece.region_idx]) ||
+                    !prints_nothing(*piece.expolygon, out.flows[piece.region_idx], out.min_feature))
                     continue;
                 // The other pieces cut to the box first: the island is tiny, the terrain around it may not be.
                 const BoundingBox box     = piece.box.inflated(2 * SCALED_EPSILON);
@@ -2144,7 +2181,8 @@ static void cluster_small_features(PrintObject &print_object, const std::functio
 
         std::vector<float> distinct_radii;
         for (size_t i : standing)
-            if (std::find(distinct_radii.begin(), distinct_radii.end(), cur.radii[cur.pieces[i].region_idx]) == distinct_radii.end())
+            if (cur.radii[cur.pieces[i].region_idx] > 0.f &&
+                std::find(distinct_radii.begin(), distinct_radii.end(), cur.radii[cur.pieces[i].region_idx]) == distinct_radii.end())
                 distinct_radii.emplace_back(cur.radii[cur.pieces[i].region_idx]);
         for (const float radius : distinct_radii) {
             std::vector<size_t> grown;
@@ -2157,7 +2195,7 @@ static void cluster_small_features(PrintObject &print_object, const std::functio
             // Closing at a point depends on the model within twice the radius of it, all within the neighbourhood.
             // The hanging pieces are left out of it, and kept apart from what is added.
             const ExPolygons nears = union_ex(neighbourhood);
-            struct Found { std::vector<size_t> revived; std::vector<std::pair<size_t, ExPolygons>> additions; };
+            struct Found { std::vector<size_t> revived; std::vector<SmallFeatureAddition> additions; };
             std::vector<Found> found(nears.size());
             tbb::parallel_for(tbb::blocked_range<size_t>(0, nears.size()), [&](const tbb::blocked_range<size_t> &range) {
                 for (size_t near_idx = range.begin(); near_idx < range.end(); ++near_idx) {
@@ -2212,26 +2250,149 @@ static void cluster_small_features(PrintObject &print_object, const std::functio
                             }
                         }
                         if (any)
-                            found[near_idx].additions.emplace_back(largest->region_idx, intersection_ex(added, ExPolygons{ island }));
+                            found[near_idx].additions.push_back({ largest->region_idx, *largest->expolygon, intersection_ex(added, ExPolygons{ island }) });
                     }
                 }
             });
             for (Found &f : found) {
                 for (size_t i : f.revived)
                     cur.pieces[i].prints = true;
-                for (auto &[region_idx, additions] : f.additions)
-                    append(cur.additions[region_idx], std::move(additions));
+                for (SmallFeatureAddition &addition : f.additions) {
+                    append(cur.additions[addition.region_idx], addition.added);
+                    cur.placed.push_back(std::move(addition));
+                }
             }
         }
+
+        // Lone tips: a standing piece still printing nothing grows in steps until the wall generator prints it, kept off the
+        // other regions' pieces and additions and off the hanging pieces. A round one grows until it holds a loop, as the
+        // single line along its middle would be shorter than the minimum wall length; a line around it is enough for any
+        // piece. On the first layer nothing is a tip.
+        if (layer_idx == 0)
+            continue;
+        const Arachne::WallToolPathsParams params = Arachne::make_paths_params(int(layer_idx), object_config, print_config);
+        const coordf_t                     height = print_object.get_layer(int(layer_idx))->height;
+        std::vector<ExPolygons>            tips(standing.size());
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, standing.size()), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t k = range.begin(); k < range.end(); ++k) {
+                const Piece &piece = cur.pieces[standing[k]];
+                if (piece.prints || !cur.lone_tips[piece.region_idx])
+                    continue;
+                const Flow       &flow     = cur.flows[piece.region_idx];
+                const float       max_grow = float(flow.scaled_width());
+                const BoundingBox box      = piece.box.inflated(coord_t(max_grow) + SCALED_EPSILON);
+                Polygons          others;
+                for (const Piece &other : cur.pieces)
+                    if (&other != &piece && (other.region_idx != piece.region_idx || is_hanging[&other - cur.pieces.data()]) &&
+                        other.box.overlap(box))
+                        append(others, ClipperUtils::clip_clipper_polygons_with_subject_bbox(*other.expolygon, box));
+                for (size_t region_idx = 0; region_idx < cur.additions.size(); ++region_idx)
+                    if (region_idx != piece.region_idx)
+                        for (const ExPolygon &added : cur.additions[region_idx])
+                            if (get_extents(added.contour).overlap(box))
+                                append(others, to_polygons(added));
+                const float step = scaled<float>(0.01);
+                for (float grow = step; grow < max_grow + step; grow += step) {
+                    ExPolygons grown = diff_ex(offset_ex(*piece.expolygon, grow, jtRound), others);
+                    if (std::any_of(grown.begin(), grown.end(),
+                                    [&](const ExPolygon &tip) {
+                                        return !prints_nothing(tip, flow, cur.min_feature) &&
+                                               arachne_prints(tip, flow, cur.inner_flows[piece.region_idx],
+                                                              print_object.get_layer(int(layer_idx))->regions()[piece.region_idx]->region().config(),
+                                                              print_config, params, height);
+                                    })) {
+                        tips[k] = std::move(grown);
+                        break;
+                    }
+                }
+            }
+        });
+        for (size_t k = 0; k < standing.size(); ++k)
+            if (!tips[k].empty()) {
+                Piece &piece = cur.pieces[standing[k]];
+                piece.prints = true;
+                append(cur.additions[piece.region_idx], tips[k]);
+                cur.placed.push_back({ piece.region_idx, *piece.expolygon, std::move(tips[k]) });
+            }
     }
 
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, layers.size()), [&](const tbb::blocked_range<size_t> &range) {
-        for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx)
-            for (size_t region_idx = 0; region_idx < layers[layer_idx].additions.size(); ++region_idx)
-                if (const ExPolygons &additions = layers[layer_idx].additions[region_idx]; ! additions.empty()) {
-                    SurfaceCollection &slices = print_object.get_layer(int(layer_idx))->regions()[region_idx]->slices;
-                    slices.set(union_ex(additions, to_polygons(slices.surfaces)), stInternal);
+    std::vector<std::vector<SmallFeatureAddition>> out(layers.size());
+    for (size_t layer_idx = 0; layer_idx < layers.size(); ++layer_idx)
+        out[layer_idx] = std::move(layers[layer_idx].placed);
+    return out;
+}
+
+// Applies what small feature clustering adds, after color painting and fuzzy skin painting have split the regions. Painting
+// colors a layer from the model's outlines, and what is added lies off them, so before it any addition kept the filament
+// of its part. Now the island an addition grows from goes whole to one region, and the addition with it, kept off the
+// other regions. The island printed nothing, so where painting split it, it is an island that prints nothing in several
+// filaments, and like such an island in capture_unprintable_paint, it goes to the filament paint_unprintable_areas picks
+// among its own; where that is off, to the one with the largest area, as it has to print in one. Of the regions of that
+// filament, to the one with most of the island.
+static void apply_small_feature_additions(PrintObject &print_object, std::vector<std::vector<SmallFeatureAddition>> &&additions,
+                                          const std::function<void()> &throw_on_cancel)
+{
+    const PaintUnprintableAreas mode = print_object.config().paint_unprintable_areas.value;
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, additions.size()), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
+            throw_on_cancel();
+            if (additions[layer_idx].empty())
+                continue;
+            Layer                &layer = *print_object.get_layer(int(layer_idx));
+            std::vector<Polygons> regions(layer.regions().size());
+            for (size_t region_idx = 0; region_idx < regions.size(); ++region_idx)
+                regions[region_idx] = to_polygons(layer.regions()[region_idx]->slices.surfaces);
+            for (SmallFeatureAddition &addition : additions[layer_idx]) {
+                const BoundingBox       source_box = get_extents(addition.source.contour).inflated(SCALED_EPSILON);
+                std::vector<ExPolygons> shares(regions.size());
+                std::map<int, double>   by_filament;
+                for (size_t region_idx = 0; region_idx < regions.size(); ++region_idx) {
+                    shares[region_idx] = intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(regions[region_idx], source_box),
+                                                         ExPolygons{ addition.source });
+                    if (!shares[region_idx].empty())
+                        by_filament[layer.regions()[region_idx]->region().config().outer_wall_filament_id.value] += area(shares[region_idx]);
                 }
+                size_t target = addition.region_idx;
+                if (!by_filament.empty()) {
+                    int filament = by_filament.begin()->first;
+                    switch (mode) {
+                    case PaintUnprintableAreas::FilamentOrder: break;
+                    case PaintUnprintableAreas::ReverseFilamentOrder: filament = by_filament.rbegin()->first; break;
+                    default:
+                        filament = std::max_element(by_filament.begin(), by_filament.end(),
+                                                    [](const auto &l, const auto &r) { return l.second < r.second; })->first;
+                        break;
+                    }
+                    double most = -1.;
+                    for (size_t region_idx = 0; region_idx < regions.size(); ++region_idx)
+                        if (!shares[region_idx].empty() &&
+                            layer.regions()[region_idx]->region().config().outer_wall_filament_id.value == filament &&
+                            area(shares[region_idx]) > most) {
+                            most   = area(shares[region_idx]);
+                            target = region_idx;
+                        }
+                    // The rest of the island moves to it.
+                    for (size_t region_idx = 0; region_idx < regions.size(); ++region_idx)
+                        if (region_idx != target && !shares[region_idx].empty()) {
+                            SurfaceCollection &slices = layer.regions()[region_idx]->slices;
+                            slices.set(diff_ex(regions[region_idx], shares[region_idx]), stInternal);
+                            regions[region_idx] = to_polygons(slices.surfaces);
+                            append(addition.added, std::move(shares[region_idx]));
+                        }
+                }
+                const BoundingBox box = get_extents(addition.added).inflated(SCALED_EPSILON);
+                Polygons          others;
+                for (size_t region_idx = 0; region_idx < regions.size(); ++region_idx)
+                    if (region_idx != target)
+                        append(others, ClipperUtils::clip_clipper_polygons_with_subject_bbox(regions[region_idx], box));
+                const ExPolygons added = diff_ex(addition.added, others);
+                if (added.empty())
+                    continue;
+                SurfaceCollection &slices = layer.regions()[target]->slices;
+                slices.set(union_ex(added, regions[target]), stInternal);
+                regions[target] = to_polygons(slices.surfaces);
+            }
+        }
     });
 }
 
@@ -2457,7 +2618,7 @@ void PrintObject::slice_volumes()
     m_print->throw_if_canceled();
 
     this->apply_conical_overhang();
-    cluster_small_features(*this, throw_on_cancel_callback);
+    std::vector<std::vector<SmallFeatureAddition>> small_feature_additions = cluster_small_features(*this, throw_on_cancel_callback);
     m_print->throw_if_canceled();
 
     // Painting splits its regions from the uncompensated slices, so XY size compensation is
@@ -2491,6 +2652,9 @@ void PrintObject::slice_volumes()
                     "\n" + (_u8L("Object name")) + ": " + this->model_object()->name);
         }
     }
+
+    apply_small_feature_additions(*this, std::move(small_feature_additions), throw_on_cancel_callback);
+    m_print->throw_if_canceled();
 
     InterlockingGenerator::generate_interlocking_structure(this, [print]() { print->throw_if_canceled(); });
     m_print->throw_if_canceled();

@@ -1599,6 +1599,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool, detect_thin_wall))
     ((ConfigOptionBool, paint_depth_part_surface))
     ((ConfigOptionPercent, small_feature_clustering))
+    ((ConfigOptionBool, small_feature_lone_tips))
     ((ConfigOptionFloatOrPercent, top_surface_line_width))
     ((ConfigOptionInt, top_shell_layers))
     ((ConfigOptionFloat, top_shell_thickness))

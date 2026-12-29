@@ -20,7 +20,8 @@ setting applies to the whole object.
 ## What it does
 
 `cluster_small_features` in `PrintObjectSlice.cpp` runs in `PrintObject::slice_volumes`, once the region slices
-exist and before color and fuzzy skin segmentation, so what it adds takes colors like the rest of the layer. It:
+exist and before color and fuzzy skin segmentation. It decides on the regions of the parts; what it adds is applied
+after segmentation (see "Filaments" below). It:
 
 1. finds, on every layer, the region pieces that print nothing as `PerimeterGenerator` hands them to `WallToolPaths`
    (shrunk to the outer wall spacing, then too small in area or thinner than `min_feature_size` everywhere), in
@@ -53,10 +54,53 @@ of many pieces in one object the cost stays with the islands rather than the siz
 it, runs on all layers in parallel; the rest depends on the layer below and runs in order, on the layers with
 dropped pieces only.
 
+## Lone tips
+
+`small_feature_lone_tips` (a region setting, off by default) handles what clustering leaves: a standing piece that is
+still unprintable after step 4, such as the tip of a lone spike with nothing within the clustering distance. It runs in
+the same pass, after the clustering of each layer, and also when clustering is off (pieces of regions with either
+setting take part in steps 1 and 2).
+
+Such a piece grows outward in steps of 0.01 mm, with round joins, until the wall generator prints it, up to the outer
+wall width. "Prints" is decided by running `WallToolPaths` on the grown island the way `PerimeterGenerator` does
+(simplified to the G-code resolution, shrunk for the outer wall including `precise_outer_wall`, with the region's wall
+count and flows), not by the area and thickness test of step 1: Arachne drops a single line shorter than the minimum
+wall length, which is the line along the middle of any small round island, so a round tip prints only once it holds a
+loop, about 0.35 mm across with a 0.4 mm nozzle. The growth is kept off the other regions' pieces and additions and off
+the hanging pieces. It goes to the piece's region and counts as printing for the layer above, so a spike continues as a
+pillar up to where the mesh ends. Step 2 still applies: a tip that does not stand on what prints below is left out, and
+on the first layer nothing is a tip.
+
+The trade-off is width for height. A needle-sharp spike rises to its full height, but its top layers print as that
+small loop, wider than the spike there, where without this the spike stops short. Clustering a ridge of spikes with a
+wide distance instead fills the notches between them, which lone tips leave open. Each tip layer adds a tiny loop and
+the travel to it.
+
+## Filaments
+
+Color segmentation colors a layer from its outlines, by the painted triangles of the model that the outlines cut. What
+clustering and lone tips add lies off the model, up to a line width from it, where no painted triangle reaches, so
+segmented with the rest of the layer it took the object's own filament: a white or green peak got a tip of the base
+filament. So `cluster_small_features` returns its additions with the piece each grows from, and
+`apply_small_feature_additions` adds them once color and fuzzy skin segmentation have split the regions.
+
+The piece printed nothing, so where painting split it, it is an island that prints nothing in several filaments. Like
+such an island under `paint_unprintable_areas`, it goes whole to one of its filaments, the one that setting picks
+(largest area, lowest or highest filament); where the setting is off, the one with the largest area, as a tip has to
+print in one. Of the regions of that filament, the one with most of the piece takes it, its other parts and the
+addition, kept off the other regions. Moving the whole piece matters: the growth would otherwise go around a speck of
+the other filament inside it, and a thin piece split along its length would not print at all.
+
+For that the pieces must be colored, and segmentation leaves out islands smaller than 0.01 mm2, which most tips are.
+Where an object uses clustering or lone tips (Arachne, either setting on in a region), segmentation keeps them. An
+island that small with several colors along its outline is split without a Voronoi diagram, which is what leaving them
+out protected: each line of its outline takes the triangle it makes with the island's centroid. Only how much of the
+island each color has matters, since it moves whole. On the Globe's Edge 01 and 03, the share of new tip prints in the
+filament painted there went from about half to 95%, the rest at color boundaries.
+
 ## Trade-offs
 
 - It prints material in the gaps between the islands it joins. Those gaps are narrower than one line of the minimum
   wall width, which the nozzle could not reproduce anyway.
-- Where a clump mixes filaments, the joined island is one piece for color segmentation, and color slivers in it go to
-  their neighbors like any other.
+- Where a clump mixes filaments, what joins it goes to a filament of its largest dropped piece, as above.
 - Only the Arachne wall generator is covered; with the classic generator the setting does nothing.

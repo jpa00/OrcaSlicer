@@ -8907,6 +8907,16 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->set_default_value(new ConfigOptionPercent(0));
 
+    def = this->add("small_feature_lone_tips", coBool);
+    def->label = L("Print lone tips");
+    def->category = L("Quality");
+    def->tooltip = L("The tip of a peak or spike prints nothing once it is too small for the wall generator. With this, such "
+                     "an island, where it stands on what prints of the layer below and small feature clustering does not make "
+                     "it printable, is grown just enough to print. A sharp peak then rises to its full height as a small pillar, "
+                     "which is wider than the peak near its top, and each of its layers adds a tiny loop.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("min_length_factor", coFloat);
     def->label = L("Minimum wall length");
     def->category = L("Quality");

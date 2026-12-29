@@ -1132,3 +1132,168 @@ TEST_CASE("Small feature clustering joins a lone pillar to a wall across the who
         }
     CHECK(layers_above_base >= 4);
 }
+
+static size_t perimeter_count(const Layer &layer)
+{
+    size_t perimeters = 0;
+    for (const LayerRegion *layerm : layer.regions())
+        perimeters += layerm->perimeters.entities.size();
+    return perimeters;
+}
+
+TEST_CASE("Lone tips print a pillar too small to print up to its top", "[PrintObject]")
+{
+    // A 0.12 x 0.12 mm pillar on a 5 x 5 x 1 mm base, up to 2 mm: too small in area for the Arachne wall generator
+    // (0.0144 mm2, below a quarter of the outer wall spacing squared), with nothing to cluster with. With lone tips it is
+    // grown until it prints, on every layer from the base to its top.
+    const bool lone_tips = GENERATE(false, true);
+    INFO("small_feature_lone_tips: " << lone_tips);
+    TriangleMesh mesh   = make_cube(5., 5., 1.);
+    TriangleMesh pillar = make_cube(0.12, 0.12, 1.1);
+    pillar.translate(2.f, 2.f, 0.9f);
+    mesh.merge(pillar);
+    Print print;
+    init_and_process_print({ mesh }, print, { { "layer_height", 0.2 },
+                                              { "initial_layer_print_height", 0.2 },
+                                              { "nozzle_diameter", "0.4" },
+                                              { "wall_generator", "arachne" },
+                                              { "small_feature_clustering", 0. },
+                                              { "small_feature_lone_tips", lone_tips } });
+
+    size_t layers_above_base = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        if (layer->print_z > 1.1) {
+            ++layers_above_base;
+            INFO("print_z " << layer->print_z);
+            REQUIRE(layer->lslices.size() == 1);
+            if (lone_tips)
+                CHECK(perimeter_count(*layer) > 0);
+            else
+                CHECK(perimeter_count(*layer) == 0);
+        }
+    // Layers at 1.2, 1.4, ... 2.0.
+    CHECK(layers_above_base == 5);
+}
+
+TEST_CASE("Lone tips print a painted tip with its painted filament", "[PrintObject]")
+{
+    // The pillar of the test above painted with the second filament, and a thinner one, smaller in area than the
+    // islands painting otherwise leaves out (0.01 mm2). Painting splits the layers by filament after lone tips have
+    // grown the pillar, from outlines on the model: the grown pillar keeps the filament of the pillar.
+    const double side = GENERATE(0.12, 0.08);
+    INFO("pillar side " << side);
+    TriangleMesh mesh        = make_cube(5., 5., 1.);
+    const int    base_facets = int(mesh.its.indices.size());
+    TriangleMesh pillar      = make_cube(side, side, 1.1);
+    pillar.translate(2.f, 2.f, 0.9f);
+    mesh.merge(pillar);
+    DynamicPrintConfig config = multifilament_config(2, { { "layer_height", 0.2 },
+                                                          { "initial_layer_print_height", 0.2 },
+                                                          { "nozzle_diameter", "0.4,0.4" },
+                                                          { "wall_generator", "arachne" },
+                                                          { "enable_prime_tower", 0 },
+                                                          { "small_feature_clustering", 0. },
+                                                          { "small_feature_lone_tips", true } });
+    Print print;
+    Model model;
+    init_print({ mesh }, print, model, config);
+    ModelVolume     *volume = model.objects.front()->volumes.front();
+    TriangleSelector selector(volume->mesh());
+    for (int facet = base_facets; facet < int(volume->mesh().its.indices.size()); ++facet)
+        selector.set_facet(facet, EnforcerBlockerType::Extruder2);
+    REQUIRE(volume->mmu_segmentation_facets.set(selector));
+    print.apply(model, config);
+    print.process();
+
+    size_t layers_above_base = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        if (layer->print_z > 1.1) {
+            ++layers_above_base;
+            INFO("print_z " << layer->print_z);
+            size_t painted = 0, unpainted = 0;
+            for (const LayerRegion *layerm : layer->regions())
+                (layerm->region().config().outer_wall_filament_id.value == 2 ? painted : unpainted) += layerm->perimeters.entities.size();
+            CHECK(painted > 0);
+            CHECK(unpainted == 0);
+        }
+    CHECK(layers_above_base == 5);
+}
+
+TEST_CASE("Lone tips give a tip of two filaments the one paint_unprintable_areas picks", "[PrintObject]")
+{
+    // A thin pillar painted with the second filament along one long side, a quarter of its area, the rest of the
+    // object's first filament: as a whole it prints nothing, so it goes whole to one filament, as paint_unprintable_areas
+    // picks among its two. Off picks by area as well. One pillar is smaller in area than the islands painting otherwise
+    // leaves out (0.01 mm2), one larger.
+    const auto [width, length] = GENERATE(std::make_pair(0.04, 0.24), std::make_pair(0.08, 0.6));
+    const std::string mode     = GENERATE("off", "largest_area", "filament_order", "reverse_filament_order");
+    INFO("pillar " << width << " x " << length << ", paint_unprintable_areas " << mode);
+    TriangleMesh mesh        = make_cube(5., 5., 1.);
+    const int    base_facets = int(mesh.its.indices.size());
+    TriangleMesh pillar      = make_cube(width, length, 1.1);
+    pillar.translate(2.f, 2.f, 0.9f);
+    mesh.merge(pillar);
+    DynamicPrintConfig config = multifilament_config(2, { { "layer_height", 0.2 },
+                                                          { "initial_layer_print_height", 0.2 },
+                                                          { "nozzle_diameter", "0.4,0.4" },
+                                                          { "wall_generator", "arachne" },
+                                                          { "enable_prime_tower", 0 },
+                                                          { "small_feature_clustering", 0. },
+                                                          { "small_feature_lone_tips", true },
+                                                          { "paint_unprintable_areas", mode } });
+    Print print;
+    Model model;
+    init_print({ mesh }, print, model, config);
+    ModelVolume                *volume = model.objects.front()->volumes.front();
+    const indexed_triangle_set &faces  = volume->mesh().its;
+    TriangleSelector            selector(volume->mesh());
+    for (int facet = base_facets; facet < int(faces.indices.size()); ++facet) {
+        const Vec3f &a = faces.vertices[faces.indices[facet](0)];
+        const Vec3f &b = faces.vertices[faces.indices[facet](1)];
+        const Vec3f &c = faces.vertices[faces.indices[facet](2)];
+        if ((b - a).cross(c - a).normalized().x() > 0.9f)
+            selector.set_facet(facet, EnforcerBlockerType::Extruder2);
+    }
+    REQUIRE(volume->mmu_segmentation_facets.set(selector));
+    print.apply(model, config);
+    print.process();
+
+    const int expected = mode == "reverse_filament_order" ? 2 : 1;
+    size_t    layers_above_base = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        if (layer->print_z > 1.1) {
+            ++layers_above_base;
+            INFO("print_z " << layer->print_z);
+            size_t chosen = 0, other = 0;
+            for (const LayerRegion *layerm : layer->regions())
+                (layerm->region().config().outer_wall_filament_id.value == expected ? chosen : other) += layerm->perimeters.entities.size();
+            CHECK(chosen > 0);
+            CHECK(other == 0);
+        }
+    CHECK(layers_above_base == 5);
+}
+
+TEST_CASE("Lone tips start no pillar in the air", "[PrintObject]")
+{
+    // The pillar of the test above, floating 0.45 mm over the base: nothing prints under it on any layer, so it is left
+    // as it is.
+    TriangleMesh mesh   = make_cube(5., 5., 1.);
+    TriangleMesh pillar = make_cube(0.12, 0.12, 0.65);
+    pillar.translate(2.f, 2.f, 1.45f);
+    mesh.merge(pillar);
+    Print print;
+    init_and_process_print({ mesh }, print, { { "layer_height", 0.2 },
+                                              { "initial_layer_print_height", 0.2 },
+                                              { "nozzle_diameter", "0.4" },
+                                              { "wall_generator", "arachne" },
+                                              { "small_feature_lone_tips", true } });
+
+    size_t pillar_layers = 0;
+    for (const Layer *layer : print.objects().front()->layers())
+        if (layer->print_z > 1.1) {
+            pillar_layers += layer->lslices.size();
+            INFO("print_z " << layer->print_z);
+            CHECK(perimeter_count(*layer) == 0);
+        }
+    CHECK(pillar_layers >= 3);
+}

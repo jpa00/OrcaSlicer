@@ -2869,8 +2869,14 @@ static bool has_layer_only_one_color(const std::vector<ColoredLines> &colored_po
     return true;
 }
 
+// Islands smaller than this are left out of segmentation, unless small features may print them (see segmentation_input).
+static const double min_segmented_island_area = Slic3r::sqr(scale_(0.1f));
+
 // The slices of the layer's regions that `use_region` accepts, merged and cleaned up for the Voronoi diagram.
-static ExPolygons segmentation_input(const Layer &layer, const std::function<bool(const LayerRegion &)> &use_region)
+// With keep_small_islands, the islands smaller than min_segmented_island_area stay in, for small feature clustering
+// and lone tips, which make some of them print after segmentation (see segment_layer).
+static ExPolygons segmentation_input(const Layer &layer, const std::function<bool(const LayerRegion &)> &use_region,
+                                     bool keep_small_islands = false)
 {
     ExPolygons ex_polygons;
     for (const LayerRegion *region : layer.regions())
@@ -2881,7 +2887,11 @@ static ExPolygons segmentation_input(const Layer &layer, const std::function<boo
     // to ensure that very close polygons will be merged.
     ex_polygons = union_ex(ex_polygons);
     // Remove all expolygons and holes with an area less than 0.1mm^2
-    remove_small_and_small_holes(ex_polygons, Slic3r::sqr(scale_(0.1f)));
+    if (keep_small_islands)
+        for (ExPolygon &expolygon : ex_polygons)
+            remove_small(expolygon.holes, min_segmented_island_area);
+    else
+        remove_small_and_small_holes(ex_polygons, min_segmented_island_area);
     // Occasionally, some input polygons contained self-intersections that caused problems with Voronoi diagrams
     // and consequently with the extraction of colored segments by function extract_colored_segments.
     // Calling simplify_polygons removes these self-intersections.
@@ -2960,6 +2970,27 @@ static std::vector<ExPolygons> segment_layer(const size_t                layer_i
         if (has_layer_only_one_color(island_poly)) {
             regions.assign(num_facets_states, ExPolygons());
             regions[size_t(island_poly.front().front().color)].emplace_back(input[island_idx]);
+        } else if (std::abs(input[island_idx].area()) < min_segmented_island_area) {
+            // A small island (see segmentation_input) is split without a Voronoi diagram: each line of its contour
+            // takes the triangle it makes with the island's centroid. Such an island prints nothing as it is, and
+            // where something makes it print, it goes whole to one of its colors (apply_small_feature_additions in
+            // PrintObjectSlice.cpp), so only how much of it each color has matters.
+            const Point           centroid = input[island_idx].contour.centroid();
+            std::vector<Polygons> fans(num_facets_states);
+            for (const ColoredLines &lines : island_poly)
+                for (const ColoredLine &line : lines)
+                    if (line.color >= 0 && size_t(line.color) < num_facets_states) {
+                        Polygon fan({ centroid, line.line.a, line.line.b });
+                        fan.make_counter_clockwise();
+                        fans[size_t(line.color)].emplace_back(std::move(fan));
+                    }
+            regions.assign(num_facets_states, ExPolygons());
+            Polygons taken;
+            for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx)
+                if (!fans[color_idx].empty()) {
+                    regions[color_idx] = diff_ex(intersection_ex(union_(fans[color_idx]), ExPolygons{ input[island_idx] }), taken);
+                    append(taken, fans[color_idx]);
+                }
         } else {
             MMU_Graph graph = build_graph(layer_idx, island_poly);
             remove_multiple_edges_in_vertices(graph, island_poly);
@@ -3192,12 +3223,19 @@ std::vector<std::vector<ExPolygons>> segmentation_by_painting(const PrintObject 
     static int iRun = 0;
 #endif // MM_SEGMENTATION_DEBUG
 
-    // Merge all regions and remove small holes
+    // Merge all regions and remove small holes. Small feature clustering and lone tips (PrintObjectSlice.cpp) make some
+    // islands print that are too small to print on their own, after segmentation, so then those keep their color.
+    const std::vector<std::unique_ptr<PrintRegion>> &all_regions = print_object.shared_regions()->all_regions;
+    const bool keep_small_islands = print_object.config().wall_generator.value == PerimeterGeneratorType::Arachne &&
+                                    std::any_of(all_regions.begin(), all_regions.end(), [](const std::unique_ptr<PrintRegion> &region) {
+                                        return region->config().small_feature_clustering.value > 0. ||
+                                               region->config().small_feature_lone_tips.value;
+                                    });
     BOOST_LOG_TRIVIAL(debug) << "Print object segmentation - Slices preprocessing in parallel - Begin";
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, num_layers), [&layers, &input_expolygons, &throw_on_cancel_callback](const tbb::blocked_range<size_t> &range) {
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, num_layers), [&layers, &input_expolygons, &throw_on_cancel_callback, keep_small_islands](const tbb::blocked_range<size_t> &range) {
         for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
             throw_on_cancel_callback();
-            input_expolygons[layer_idx] = segmentation_input(*layers[layer_idx], [](const LayerRegion &) { return true; });
+            input_expolygons[layer_idx] = segmentation_input(*layers[layer_idx], [](const LayerRegion &) { return true; }, keep_small_islands);
 
 #ifdef MM_SEGMENTATION_DEBUG_INPUT
             export_processed_input_expolygons_to_svg(debug_out_path("mm-input-%d-%d.svg", layer_idx, iRun), layers[layer_idx]->regions(), input_expolygons[layer_idx]);
