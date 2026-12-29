@@ -2872,7 +2872,9 @@ static bool has_layer_only_one_color(const std::vector<ColoredLines> &colored_po
 // Islands smaller than this are left out of segmentation, unless small features may print them (see segmentation_input).
 static const double min_segmented_island_area = Slic3r::sqr(scale_(0.1f));
 
-// The slices of the layer's regions that `use_region` accepts, merged and cleaned up for the Voronoi diagram.
+// The slices of the layer's regions that `use_region` accepts, merged and cleaned up for the Voronoi diagram. They
+// include the thin spots raise-mode Z contouring dropped (LayerRegion::zaa_dropped), so that the layer is colored as
+// sliced; the regions' slices then clip the colors.
 // With keep_small_islands, the islands smaller than min_segmented_island_area stay in, for small feature clustering
 // and lone tips, which make some of them print after segmentation (see segment_layer).
 static ExPolygons segmentation_input(const Layer &layer, const std::function<bool(const LayerRegion &)> &use_region,
@@ -2880,9 +2882,11 @@ static ExPolygons segmentation_input(const Layer &layer, const std::function<boo
 {
     ExPolygons ex_polygons;
     for (const LayerRegion *region : layer.regions())
-        if (use_region(*region))
+        if (use_region(*region)) {
             for (const Surface &surface : region->slices.surfaces)
                 Slic3r::append(ex_polygons, offset_ex(surface.expolygon, float(10 * SCALED_EPSILON)));
+            Slic3r::append(ex_polygons, offset_ex(region->zaa_dropped, float(10 * SCALED_EPSILON)));
+        }
     // All expolygons are expanded by SCALED_EPSILON, merged, and then shrunk again by SCALED_EPSILON
     // to ensure that very close polygons will be merged.
     ex_polygons = union_ex(ex_polygons);

@@ -25,6 +25,7 @@
 #include "libslic3r/Point.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/libslic3r.h"
 
 #include "test_helpers.hpp"
@@ -514,6 +515,58 @@ TEST_CASE("Raising lines drops a slope's thin spots in long runs, not in specks"
         }
     }
     CHECK(dropped_layers > 3);
+}
+
+TEST_CASE("A painted slope keeps its paint on top where raising lines drops thin spots", "[ContourZ]")
+{
+    // The shallow cone's top is painted with filament 2, with a minimum paint depth. Each layer's step is about a
+    // millimetre wide, so raising lines drops the outer half of it from the layer above. The edge a drop leaves is
+    // not on the cone's surface, and must not count as an unpainted surface: what shows of every layer, the part
+    // the layer above does not cover, is filament 2.
+    const bool zaa_enabled = GENERATE(false, true);
+    Print        print;
+    Model        model;
+    ModelObject *object = model.add_object();
+    ModelVolume *volume = object->add_volume(make_cone(cone_radius, cone_height));
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->ensure_on_bed();
+    const indexed_triangle_set &faces = volume->mesh().its;
+    TriangleSelector            selector(volume->mesh());
+    for (size_t facet_idx = 0; facet_idx < faces.indices.size(); ++ facet_idx)
+        if (its_face_normal(faces, int(facet_idx)).z() > 0.5f)
+            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder2);
+    REQUIRE(volume->mmu_segmentation_facets.set(selector));
+    const DynamicPrintConfig config = Test::multifilament_config(2, {
+        { "layer_height", layer_height }, { "initial_layer_print_height", 0.2 }, { "max_layer_height", "0.3" }, { "min_layer_height", "0.05" },
+        { "zaa_enabled", zaa_enabled ? "1" : "0" }, { "zaa_type", "raise" }, { "skirt_loops", 0 }, { "brim_type", "no_brim" },
+        { "minimum_paint_depth", "0.5" }, { "enable_prime_tower", "0" } });
+    print.apply(model, config);
+    print.set_status_silent();
+    print.process();
+
+    const auto layers = print.objects().front()->layers();
+    double shown = 0.;
+    double base  = 0.;
+    for (size_t layer_id = 0; layer_id + 1 < layers.size(); ++ layer_id) {
+        const Layer &layer = *layers[layer_id];
+        // Within the depth of the cone's unpainted bottom, the bottom's filament is right.
+        if (layer.print_z < 0.7)
+            continue;
+        ExPolygons filament_1;
+        for (const LayerRegion *region : layer.regions())
+            if (region->region().config().outer_wall_filament_id.value == 1)
+                for (const Surface &surface : region->slices.surfaces)
+                    filament_1.emplace_back(surface.expolygon);
+        const ExPolygons top = diff_ex(layer.lslices, layers[layer_id + 1]->lslices);
+        const double     top_area  = area(top);
+        const double     base_area = area(intersection_ex(top, filament_1));
+        CAPTURE(layer.print_z, unscale<double>(unscale<double>(top_area)), unscale<double>(unscale<double>(base_area)));
+        CHECK(base_area < 0.01 * top_area);
+        shown += top_area;
+        base  += base_area;
+    }
+    CAPTURE(zaa_enabled, unscale<double>(unscale<double>(shown)), unscale<double>(unscale<double>(base)));
+    CHECK(shown > 0.);
 }
 
 TEST_CASE("Raising lines drops a dome's thin ring whole, not in arcs", "[ContourZ]")

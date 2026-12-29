@@ -55,6 +55,12 @@ of one, which takes a real change of slope along it, not the mesh's unevenness. 
 thin spot is dropped with it. Left in, it would print nothing, or `small_feature_clustering` would grow
 it back onto the layer, and the specks of the layers above it in turn.
 
+Color painting splits each layer into its filaments after the drop, but it splits the layer as sliced, with
+the dropped spots in it (`LayerRegion::zaa_dropped`), and the layer's regions then clip the result. The
+edge a drop leaves is not on the model's surface, so no painted triangle colors it: split without the
+dropped spots, it would count as an unpainted surface, and with `minimum_paint_depth` the object's
+filament would reach from it into the layer and the one below, over a painted slope's top.
+
 ### Walls under the top band
 
 With `only_one_wall_top`, the band of top surface a layer leaves along its edge is about a line wide, so

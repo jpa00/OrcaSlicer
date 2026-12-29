@@ -2418,9 +2418,10 @@ static void apply_small_feature_additions(PrintObject &print_object, std::vector
 // run dropped, the rest of it goes too wherever the layer below has room for half a line. Half a line
 // is enough there: the lower layer's outer wall then lies wholly outside this layer's new edge, where
 // it rises all the way (see raise_mode_offset in ContourZ.cpp).
+// What each region loses goes to region_dropped, by region and layer like region_slices.
 static void drop_thin_top_zones(const PrintObject &print_object, const std::vector<std::vector<ExPolygons>> &top_slices,
                                 std::vector<std::vector<ExPolygons>> &region_slices, const std::vector<char> &raises,
-                                const std::function<void()> &throw_on_cancel)
+                                std::vector<std::vector<ExPolygons>> &region_dropped, const std::function<void()> &throw_on_cancel)
 {
     const auto   layers     = print_object.layers();
     const size_t num_layers = layers.size();
@@ -2517,6 +2518,7 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
         }
     });
 
+    region_dropped.assign(region_slices.size(), std::vector<ExPolygons>(num_layers));
     for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id)
         if (raises[region_id])
             tbb::parallel_for(tbb::blocked_range<size_t>(1, num_layers), [&](const tbb::blocked_range<size_t> &range) {
@@ -2530,7 +2532,8 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
                                               std::any_of(near_drop.begin(), near_drop.end(), [&piece](const ExPolygon &near) {
                                                   return near.contains(piece.contour.points.front()); });
                                    }), kept.end());
-                        region_slices[region_id][layer_id] = std::move(kept);
+                        region_dropped[region_id][layer_id] = diff_ex(region_slices[region_id][layer_id], kept);
+                        region_slices[region_id][layer_id]  = std::move(kept);
                     }
             });
 }
@@ -2580,6 +2583,7 @@ void PrintObject::slice_volumes()
         const PrintRegionConfig &config = m_shared_regions->all_regions[region_id]->config();
         zaa_raises[region_id] = config.zaa_enabled && config.zaa_type == ZaaType::Raise;
     }
+    std::vector<std::vector<ExPolygons>> zaa_dropped;
     if (m_layers.size() > 1 && std::find(zaa_raises.begin(), zaa_raises.end(), 1) != zaa_raises.end()) {
         // A hair under the raise plane, so that a flat top exactly at it counts as reaching it.
         static constexpr double below_plane = 0.001;
@@ -2595,7 +2599,7 @@ void PrintObject::slice_volumes()
                               slice_volumes_inner(print->config(), this->config(), this->trafo_centered(), this->model_object()->volumes,
                                                   m_shared_regions->layer_ranges, top_zs, throw_on_cancel_callback),
                               PrintObject::clip_multipart_objects, throw_on_cancel_callback);
-        drop_thin_top_zones(*this, top_slices, region_slices, zaa_raises, throw_on_cancel_callback);
+        drop_thin_top_zones(*this, top_slices, region_slices, zaa_raises, zaa_dropped, throw_on_cancel_callback);
     }
 
     for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id) {
@@ -2604,6 +2608,10 @@ void PrintObject::slice_volumes()
             m_layers[layer_id]->regions()[region_id]->slices.append(std::move(by_layer[layer_id]), stInternal);
     }
     region_slices.clear();
+    for (size_t region_id = 0; region_id < zaa_dropped.size(); ++ region_id)
+        for (size_t layer_id = 0; layer_id < zaa_dropped[region_id].size(); ++ layer_id)
+            m_layers[layer_id]->regions()[region_id]->zaa_dropped = std::move(zaa_dropped[region_id][layer_id]);
+    zaa_dropped.clear();
 
     BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - removing top empty layers";
     while (! m_layers.empty()) {
@@ -2652,6 +2660,9 @@ void PrintObject::slice_volumes()
                     "\n" + (_u8L("Object name")) + ": " + this->model_object()->name);
         }
     }
+    for (Layer *layer : m_layers)
+        for (LayerRegion *layerm : layer->regions())
+            layerm->zaa_dropped.clear();
 
     apply_small_feature_additions(*this, std::move(small_feature_additions), throw_on_cancel_callback);
     m_print->throw_if_canceled();
