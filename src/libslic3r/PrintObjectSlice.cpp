@@ -2445,8 +2445,9 @@ static void apply_small_feature_additions(PrintObject &print_object, std::vector
 // is enough there: the lower layer's outer wall then lies wholly outside this layer's new edge, where
 // it rises all the way (see raise_mode_offset in ContourZ.cpp).
 // The lines that rise into a dropped spot are the layer below's, so a region's spot is dropped only where the layer
-// below is of the region's filament: elsewhere the other filament would show in its place, as where a shallow lake's
-// water lies one layer deep on the ground along its shore.
+// below is of the region's filament and has room for a line: elsewhere the other filament would show in its place, as
+// where a shallow lake's water lies one layer deep on the ground along its shore. Nor is it dropped next to where it
+// would leave the region too narrow for a line over another filament.
 // What each region loses goes to region_dropped, by region and layer like region_slices.
 static void drop_thin_top_zones(const PrintObject &print_object, const std::vector<std::vector<ExPolygons>> &top_slices,
                                 std::vector<std::vector<ExPolygons>> &region_slices, const std::vector<char> &raises,
@@ -2547,7 +2548,8 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
         }
     });
 
-    // Each layer's area by filament, before anything is dropped, for the layer above to drop onto.
+    // Each layer's area by filament, for the layer above to drop onto: where it has room for a line that can rise, so
+    // not in its own thin spots, which it drops, nor in parts too narrow for a line, which may print nothing.
     std::vector<int> filament(region_slices.size());
     for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id)
         filament[region_id] = print_object.printing_region(region_id).config().outer_wall_filament_id.value;
@@ -2559,7 +2561,7 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
                 for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id)
                     append(below[filament[region_id]], region_slices[region_id][layer_id - 1]);
                 for (auto &[filament_id, expolygons] : below)
-                    expolygons = union_ex(expolygons);
+                    expolygons = opening_ex(diff_ex(union_ex(expolygons), dropped[layer_id - 1]), float(scale_(0.5 * line_width)));
             }
     });
 
@@ -2572,10 +2574,24 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
                         const auto below = by_filament[layer_id - 1].find(filament[region_id]);
                         if (below == by_filament[layer_id - 1].end())
                             continue;
-                        const ExPolygons drop = intersection_ex(dropped[layer_id], below->second);
+                        ExPolygons drop = intersection_ex(dropped[layer_id], below->second);
                         if (drop.empty())
                             continue;
-                        ExPolygons kept = diff_ex(region_slices[region_id][layer_id], drop);
+                        // A drop along a narrow part leaves it narrower, in places too narrow for a line, as where a
+                        // strip of water between the shore and the layer's edge narrows to a tip: what lies under it
+                        // then shows. Under the drop that is the region's filament, but beside it, it may be another.
+                        // There the part keeps its width, for a run along it.
+                        const ExPolygons &slice      = region_slices[region_id][layer_id];
+                        const ExPolygons  rest       = diff_ex(slice, drop);
+                        const ExPolygons  narrowed   = intersection_ex(diff_ex(rest, opening_ex(rest, float(scale_(0.5 * line_width)))),
+                                                                       offset_ex(drop, float(scale_(line_width))));
+                        const ExPolygons  bare_other = opening_ex(diff_ex(narrowed, below->second), float(scale_(0.05)));
+                        if (! bare_other.empty()) {
+                            drop = diff_ex(drop, offset_ex(bare_other, float(0.5 * min_run)));
+                            if (drop.empty())
+                                continue;
+                        }
+                        ExPolygons kept = diff_ex(slice, drop);
                         // Where a dropped spot runs along the outline, the cut leaves slivers next to nothing wide.
                         const ExPolygons near_drop = offset_ex(drop, float(2 * SCALED_EPSILON));
                         kept.erase(std::remove_if(kept.begin(), kept.end(), [&near_drop](const ExPolygon &piece) {

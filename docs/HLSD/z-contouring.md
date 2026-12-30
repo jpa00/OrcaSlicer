@@ -45,7 +45,12 @@ never contoured, as it lies on the bed, so its lines couldn't rise into the spot
 a dropped spot are the layer below's, so a region's spot is dropped only where the layer below is of the
 region's filament. Elsewhere the other filament would show in its place: along a shallow lake's shore,
 the water is one layer deep on the ground, and dropping its thin edge would print ground where the water
-is. There the thin spot stays, as in plain slicing.
+is. There the thin spot stays, as in plain slicing. The layer below counts as that filament only where
+it has room for a line and isn't itself dropped there: a part of it too narrow for a line may print
+nothing, and then what shows is the filament under it. And a drop along a narrow part of a region
+leaves the rest narrower: where a strip of water between the shore and the layer's edge narrows to a
+tip, the rest can become too narrow for a line, and the ground under it shows. So where the drop would
+leave a part narrower than a line over another filament, it stays for a run of 1 mm around that part.
 
 Where a slope eases through about one layer per line width, the step below is close to a line wide all
 along a contour, and the unevenness of the mesh alone would tip the choice back and forth every few
@@ -65,13 +70,26 @@ edge a drop leaves is not on the model's surface, so no painted triangle colors 
 dropped spots, it would count as an unpainted surface, and with `minimum_paint_depth` the object's
 filament would reach from it into the layer and the one below, over a painted slope's top.
 
+`minimum_paint_depth` measures from a layer's top, but the lines rising into a dropped spot stay under the top of the layer
+it was dropped from: they meet the model's surface, which lies between the two layers' tops. Measured from the
+higher one, the paint would end up to a layer short there, as where water one layer deep rises into a dropped spot
+over ground. So the segmentation counts the top within a dropped spot as a top of the layer below.
+
 ### Walls under the top band
 
 With `only_one_wall_top`, the band of top surface a layer leaves along its edge is about a line wide, so
 inside the outer wall it is close to `min_width_top_surface`, and the mesh's unevenness takes it under that
 here and there. Where the band is cut, the inner walls of the area under the next layer run a short spur
 across it to the outer wall. So in raise mode `PerimeterGenerator` cuts only what is narrower than half that
-width.
+width. The band's width wobbles the other way too: where it passes the minimum width for only a short stretch,
+taking it as top would cut the rising inner wall there and leave a small loop of top fill in the gap, with the
+next walls bent around it. So a top piece shorter than the thin spots that are dropped, under 2 mm along the band,
+leaves the inner walls whole.
+
+The top is grown by most of a line to hide the wall line. Along a strip inside the outer wall under two lines
+wide, as where a narrow arm of water lies between two shores, a sliver of top left by the next layer then takes
+the whole strip, and the inner walls go. But a fill keeps half a line off the strip's edges and fits no loop of its
+own there, so the strip would print little or nothing. In raise mode the inner walls keep such strips.
 
 ### Top band fill
 

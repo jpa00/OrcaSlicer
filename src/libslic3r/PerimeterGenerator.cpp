@@ -2785,12 +2785,24 @@ void PerimeterGenerator::process_arachne()
                     // about a line wide, so inside the outer wall it is close to the minimum width, which the mesh's
                     // unevenness takes it under here and there. Cut there, the inner walls would run a spur across the band,
                     // so in raise mode only what is under half the minimum width is cut.
-                    const float min_width = config->zaa_enabled && config->zaa_type == ZaaType::Raise ? 0.5f * top_surface_min_width
-                                                                                                       : top_surface_min_width;
-                    top = offset2_ex(top, -min_width, min_width + float(perimeter_width * 0.85));
-
-                    // Get final top ExPolygons (bridges were excluded above, so they stay walled).
-                    return intersection_ex(top, contour);
+                    // The band's width also wobbles along the slope, so a piece of it can just pass the minimum width for a
+                    // short stretch, where cutting the inner walls leaves a small loop of top fill in a gap of the rising wall.
+                    // In raise mode a top piece shorter than the thin spots dropped (2 mm along the band) is not cut either.
+                    if (! (config->zaa_enabled && config->zaa_type == ZaaType::Raise)) {
+                        top = offset2_ex(top, -top_surface_min_width, top_surface_min_width + float(perimeter_width * 0.85));
+                        // Get final top ExPolygons (bridges were excluded above, so they stay walled).
+                        return intersection_ex(top, contour);
+                    }
+                    top = opening_ex(top, 0.5f * top_surface_min_width);
+                    top.erase(std::remove_if(top.begin(), top.end(), [](const ExPolygon &piece) { return piece.contour.length() < scale_(4.); }),
+                              top.end());
+                    top = intersection_ex(offset_ex(top, float(perimeter_width * 0.85)), contour);
+                    // Grown so, a sliver of top along a strip inside the outer wall takes the whole strip, but the fill keeps half
+                    // a line off the strip's edges and fits no loop of its own in a strip under two lines wide: it prints little
+                    // or nothing there. The inner walls keep such a strip instead.
+                    const float      spacing = float(solid_infill_spacing);
+                    const ExPolygons narrow  = opening_ex(intersection_ex(top, diff_ex(contour, opening_ex(contour, spacing))), 0.125f * spacing);
+                    return narrow.empty() ? top : diff_ex(top, narrow);
                 };
 
                 // Walls with the full count, as generated when the single perimeter feature is disabled. Generated on first use.

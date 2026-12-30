@@ -2028,6 +2028,27 @@ static inline std::vector<std::vector<ExPolygons>> segmentation_top_and_bottom_l
                 surfaces.bottoms.front() = diff(surfaces.bottoms.front(), painted_bottoms);
         }
 
+    // Raise-mode Z contouring drops thin top spots (LayerRegion::zaa_dropped), and the layer below rises into them only up
+    // to the model's surface, which lies between that layer's top and this one's. Measured from this layer's top, the depth
+    // could come up short by up to a layer, so a top within a dropped spot counts as a top of the layer below.
+    if (paint_depth_surfaces != nullptr)
+        for (size_t layer_idx = 1; layer_idx < num_layers; ++layer_idx) {
+            ExPolygons dropped;
+            for (const LayerRegion *region : layers[layer_idx]->regions())
+                append(dropped, region->zaa_dropped);
+            if (dropped.empty())
+                continue;
+            const Polygons         dropped_area = offset(dropped, float(10 * SCALED_EPSILON));
+            std::vector<Polygons> &tops         = (*paint_depth_surfaces)[layer_idx].tops;
+            std::vector<Polygons> &tops_below   = (*paint_depth_surfaces)[layer_idx - 1].tops;
+            for (size_t color_idx = 0; color_idx < num_facets_states; ++color_idx)
+                if (!tops[color_idx].empty())
+                    if (Polygons moved = intersection(tops[color_idx], dropped_area); !moved.empty()) {
+                        tops[color_idx] = diff(tops[color_idx], dropped_area);
+                        append(tops_below[color_idx], std::move(moved));
+                    }
+        }
+
     // A top of a covered part is an interface where a covering part lies above it, within the layer or in the next one,
     // and the covered part itself does not; the same for bottoms below. It is no longer an outer surface.
     if (track_interfaces)
