@@ -41,7 +41,11 @@ the drop is limited to the opening, by half the widest wall or top line, of what
 uncovered. A spot the layer below couldn't reach with a whole line stays in the layer, as dropping it
 would leave the surface lower than plain slicing. Vertical and steep sides have no such room, so they
 slice exactly as without Z contouring. Nothing is dropped from the second layer: the first layer is
-never contoured, as it lies on the bed, so its lines couldn't rise into the spot.
+never contoured, as it lies on the bed, so its lines couldn't rise into the spot. The lines that rise into
+a dropped spot are the layer below's, so a region's spot is dropped only where the layer below is of the
+region's filament. Elsewhere the other filament would show in its place: along a shallow lake's shore,
+the water is one layer deep on the ground, and dropping its thin edge would print ground where the water
+is. There the thin spot stays, as in plain slicing.
 
 Where a slope eases through about one layer per line width, the step below is close to a line wide all
 along a contour, and the unevenness of the mesh alone would tip the choice back and forth every few
@@ -75,12 +79,19 @@ Plain slicing grows each top surface into the solid shell under it (`LayerRegion
 and a concentric fill then spaces its loops across the grown area. On a gentle slope the top is a band
 between the next layer's outline and the layer's own, and one of those loops straddles the next layer's
 outline: its middle lies under that layer, so it does not rise, and the strip of it outside the outline is
-a groove. In raise mode the parts of a top at least a line wide are not grown into the shell, so their loops
-start at the next layer's outline. Narrower parts along the shell could not be filled on their own and grow
-as before, which keeps their outermost loop, the one that shows, against the layer's wall; narrow parts
-with no shell beside them, like a wide top's corners and tips, stay with it. Bits of shell too thin for a
-line of their own, which would print as nothing, join the wide top they touch. Tops still grow over sparse
-infill.
+a groove. In raise mode the parts of a top at least a line and a quarter wide are not grown into the shell,
+so their loops start at the next layer's outline. Narrower parts along the shell grow as before, which keeps
+their outermost loop, the one that shows, against the layer's wall; narrow parts with no shell beside them,
+like a wide top's corners and tips, stay with it. A band about one line wide must grow: a fill first shrinks
+its area by half a line from each side, and the mesh's unevenness leaves only slivers of such a band, which
+print as dashes with gap fill between them. Bits of shell too thin for a line of their own, which would
+print as nothing, join the wide top they touch. Tops still grow over sparse infill.
+
+The top band takes its shell before the bottom surfaces grow into it, unlike plain slicing, where bottoms
+go first. A bottom grows by the width of its region's walls, which for a part printed all in walls, like
+water on a globe, is all of the region's shell: a speck of bottom where the water lies on the tip of a
+submerged peak would otherwise take the shell under the next layer's edge, and leave the band's narrow parts
+nothing to grow into.
 
 ### Contouring
 

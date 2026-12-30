@@ -603,25 +603,27 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
 
     expansion_zones.pop_back();
 
-    expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_bottom, expansion_step, max_nr_expansion_steps);
-    Surfaces bottoms = expand_merge_surfaces(this->fill_surfaces.surfaces, stBottom, expansion_zones, closing_radius);
-
-    expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_top, expansion_step, max_nr_expansion_steps);
-    Surfaces tops;
-    if (this->region().config().zaa_enabled && this->region().config().zaa_type == ZaaType::Raise) {
+    const bool raise = this->region().config().zaa_enabled && this->region().config().zaa_type == ZaaType::Raise;
+    if (raise) {
+        expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_top, expansion_step, max_nr_expansion_steps);
         // On a gentle slope, raise-mode Z contouring leaves each layer's visible top a band between the next layer's
         // edge and its own outline. Grown into the solid shell under the next layer, a band at least a line wide gets
         // concentric loops spaced across the grown area, one of which straddles the next layer's edge: its middle is
         // under the next layer, so it does not rise, and the strip of it outside that edge is a groove. So where a top
-        // is at least a line wide it gets a fill of its own, whose loops start at the next layer's edge. Narrower
+        // is wide enough for a line it gets a fill of its own, whose loops start at the next layer's edge. Narrower
         // parts could not be filled on their own and grow as before, which keeps their outermost loop, the one that
         // shows, against the layer's wall. Tops still grow over the sparse infill.
+        // The band takes its shell before the bottoms grow: a bottom grows by the width of the region's walls, all
+        // of its shell where a part has many, so a speck of bottom, as where water lies on the tip of a submerged
+        // peak, would take the band's shell from it and leave the band's narrow parts as dashes and gap fill.
         const float spacing = float(this->flow(frTopSolidInfill).scaled_spacing());
         ExPolygons  top_src = fill_surfaces_extract_expolygons(this->fill_surfaces.surfaces, { stTop }, layer_thickness);
         this->fill_surfaces.remove_types({ stTop });
         // Only the narrow parts along the shell grow: others, like the corners the opening rounds off or a wide
-        // top's narrow tip, have no shell to grow into, and stay with the wide top.
-        ExPolygons narrow = diff_ex(top_src, offset(opening_ex(top_src, 0.5f * spacing), 0.5f * spacing));
+        // top's narrow tip, have no shell to grow into, and stay with the wide top. A top counts as wide from a
+        // line and a quarter: the fill shrinks it by half a line on each side, which leaves only slivers of a band
+        // about one line wide, and those print as dashes.
+        ExPolygons narrow = diff_ex(top_src, offset(opening_ex(top_src, 0.625f * spacing), 0.625f * spacing));
         {
             const Polygons shell_reach = offset(expansion_zones[0].expolygons, scaled<float>(0.05));
             narrow.erase(std::remove_if(narrow.begin(), narrow.end(), [&shell_reach](const ExPolygon &expoly) {
@@ -653,11 +655,20 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
         this->fill_surfaces.remove_types({ stTop });
         this->fill_surfaces.append(std::move(with_thin_shell));
         append(expansion_zones[0].expolygons, std::move(into_thin_shell.front().expolygons));
+    }
+
+    expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_bottom, expansion_step, max_nr_expansion_steps);
+    Surfaces bottoms = expand_merge_surfaces(this->fill_surfaces.surfaces, stBottom, expansion_zones, closing_radius);
+
+    Surfaces tops;
+    if (raise) {
         std::vector<ExpansionZone> into_sparse { std::move(expansion_zones[1]) };
         tops               = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, into_sparse, closing_radius);
         expansion_zones[1] = std::move(into_sparse.front());
-    } else
+    } else {
+        expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_top, expansion_step, max_nr_expansion_steps);
         tops = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, expansion_zones, closing_radius);
+    }
 
     // turn too small internal regions into solid regions according to the user setting
     if (!this->layer()->object()->print()->config().spiral_mode && this->region().config().sparse_infill_density.value > 0) {

@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -672,6 +673,60 @@ TEST_CASE("Unprintable color areas cross into a neighbouring part only when allo
                    WithinAbs(16.03, 0.01));
     } else
         CHECK_THAT(sliver_mm2, WithinAbs(0.03, 0.005));
+}
+
+TEST_CASE("An unprintable speck of one part in a hole of another goes to it across the meshes' gap", "[MultiMaterialSegmentation]")
+{
+    // A 4 x 4 x 2 mm frame in filament 2 around a hole a little larger than a 0.2 x 0.2 mm pin of filament 1 standing in
+    // it, as the tip of a submerged peak stands in a layer of the water over it: the two parts' slices are `gap` apart.
+    // The pin is too small for the Arachne wall generator and prints nothing; it goes to the frame's filament, which
+    // takes the gap with it, so that the frame prints as one area with no hole to wall around.
+    const double gap = GENERATE(0.002, 0.02);
+    CAPTURE(gap);
+    const float  lo = float(1.9 - gap), hi = float(2.1 + gap);
+    TriangleMesh frame;
+    for (const auto &[x0, y0, x1, y1] : { std::array<float, 4>{ 0.f, 0.f, lo, 4.f }, std::array<float, 4>{ hi, 0.f, 4.f, 4.f },
+                                          std::array<float, 4>{ lo, 0.f, hi, lo }, std::array<float, 4>{ lo, hi, hi, 4.f } }) {
+        TriangleMesh piece = make_cube(x1 - x0, y1 - y0, 2.);
+        piece.translate(x0, y0, 0.f);
+        frame.merge(piece);
+    }
+    Print        print;
+    Model        model;
+    ModelObject *object = model.add_object();
+    object->name        = "pin_in_frame";
+    ModelVolume *water  = object->add_volume(std::move(frame));
+    water->config.set("extruder", 2);
+    TriangleMesh pin = make_cube(0.2, 0.2, 2.);
+    pin.translate(1.9f, 1.9f, 0.f);
+    object->add_volume(std::move(pin));
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->ensure_on_bed();
+    // Paint on the frame's face x = 0, so that the object is segmented.
+    const indexed_triangle_set &its   = water->mesh().its;
+    const float                 min_x = float(water->mesh().bounding_box().min.x());
+    TriangleSelector            selector(water->mesh());
+    for (size_t facet_idx = 0; facet_idx < its.indices.size(); ++facet_idx)
+        if (its_face_normal(its, int(facet_idx)).x() < -0.99f && std::abs(its.vertices[its.indices[facet_idx][0]].x() - min_x) < EPSILON)
+            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder3);
+    REQUIRE(water->mmu_segmentation_facets.set(selector));
+    print.apply(model, painted_cube_config(0., { { "wall_generator", "arachne" },
+                                                 { "paint_keep_within_part", "1" },
+                                                 { "paint_unprintable_areas", "reverse_filament_order" },
+                                                 { "paint_unprintable_areas_cross_parts", "1" } }, 3));
+    print.set_status_silent();
+    print.process();
+
+    const Layer *layer = layer_at(*print.objects().front(), 1.);
+    REQUIRE(layer != nullptr);
+    CHECK(area(painted_area(*layer, 1)) * SCALING_FACTOR * SCALING_FACTOR < 0.001);
+    // The frame's filament and its paint on the face x = 0.
+    const ExPolygons frame_area = union_ex(painted_area(*layer, 2), painted_area(*layer, 3));
+    CHECK_THAT(area(frame_area) * SCALING_FACTOR * SCALING_FACTOR, WithinAbs(16., 0.05));
+    size_t holes = 0;
+    for (const ExPolygon &expoly : frame_area)
+        holes += expoly.holes.size();
+    CHECK(holes == 0);
 }
 
 namespace {

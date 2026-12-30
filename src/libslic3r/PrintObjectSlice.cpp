@@ -1112,12 +1112,17 @@ static bool arachne_prints(const ExPolygon &island, const Flow &outer, const Flo
 // among several. Regions with the same wall filament are printed together, so an area is all of one filament that
 // touches. It moves to its part's region of the new filament; with paint_keep_within_part, only where that filament may
 // take area from the part, unless cross_parts lets it go to the region of a neighbouring part that has the filament.
+// Parts meet only within the precision of their meshes, so areas less than twice gap apart count as touching, and
+// an area that moves takes the gap to its new region with it: a speck of one part in a hole of another, as a
+// submerged peak's tip in a layer of the water over it, would otherwise be an island of its own, and the hole a
+// wall loop around it.
 // regions are the layer's regions by print object region id.
 template<typename MayTake>
 static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegions::LayerRangeRegions &layer_range,
                                       const std::vector<ExPolygons *> &regions, const PaintUnprintableAreas mode,
-                                      const float min_feature, const MayTake &may_take, const bool cross_parts)
+                                      const float min_feature, const MayTake &may_take, const bool cross_parts, const float gap)
 {
+    const float reach = float(SCALED_EPSILON) + 2.f * gap;
     const int           num_regions = int(regions.size());
     std::vector<int>    filament(num_regions, -1);
     std::map<int, Flow> flow_of;
@@ -1177,7 +1182,7 @@ static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegio
     Polygons         all;
     for (const Area &area : areas)
         append(all, to_polygons(area.expolygon));
-    for (const ExPolygon &island : union_ex(all)) {
+    for (const ExPolygon &island : gap > 0.f ? closing_ex(all, gap) : union_ex(all)) {
         const BoundingBox   island_box = get_extents(island.contour);
         std::vector<size_t> in;
         bool                any_lost = false;
@@ -1194,8 +1199,8 @@ static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegio
             const Area &area = areas[in[a]];
             if (area.prints)
                 continue;
-            const BoundingBox box   = area.box.inflated(2 * SCALED_EPSILON);
-            const ExPolygons  grown = offset_ex(area.expolygon, float(SCALED_EPSILON));
+            const BoundingBox box   = area.box.inflated(coord_t(2.f * reach));
+            const ExPolygons  grown = offset_ex(area.expolygon, reach);
             for (size_t b = 0; b < in.size(); ++b)
                 if (b != a && areas[in[b]].box.overlap(box) &&
                     !intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(areas[in[b]].expolygon, box), grown).empty())
@@ -1264,8 +1269,8 @@ static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegio
                 }
             // Otherwise the area crosses into the part next to it that has the filament.
             if (target_id < 0 && cross_parts) {
-                const BoundingBox box     = area.box.inflated(2 * SCALED_EPSILON);
-                const ExPolygons  touched = offset_ex(part, float(SCALED_EPSILON));
+                const BoundingBox box     = area.box.inflated(coord_t(2.f * reach));
+                const ExPolygons  touched = offset_ex(part, reach);
                 for (int other = 0; other < num_regions && target_id < 0; ++other)
                     if (filament[other] == target[i] &&
                         !intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(*regions[other], box), touched).empty())
@@ -1285,9 +1290,29 @@ static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegio
         if (!removed[region_id].empty())
             *regions[region_id] = diff_ex(*regions[region_id], removed[region_id]);
         if (!added[region_id].empty()) {
-            append(*regions[region_id], std::move(added[region_id]));
+            append(*regions[region_id], added[region_id]);
             *regions[region_id] = union_ex(*regions[region_id]);
         }
+    }
+    if (gap <= 0.f)
+        return;
+    // The gaps around what moved, between it and its neighbours, go to the region it joined.
+    Polygons occupied;
+    for (const ExPolygons *region : regions)
+        append(occupied, to_polygons(*region));
+    occupied = union_(occupied);
+    for (int region_id = 0; region_id < num_regions; ++region_id) {
+        if (added[region_id].empty())
+            continue;
+        const Polygons    near = offset(added[region_id], reach);
+        const BoundingBox box  = get_extents(near).inflated(coord_t(gap) + SCALED_EPSILON);
+        ExPolygons        fill = diff_ex(intersection_ex(closing_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(occupied, box), gap), near),
+                                         occupied);
+        if (fill.empty())
+            continue;
+        append(occupied, to_polygons(fill));
+        append(*regions[region_id], std::move(fill));
+        *regions[region_id] = union_ex(*regions[region_id]);
     }
 }
 
@@ -1924,7 +1949,8 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                         regions.emplace_back(&region.expolygons);
                     const float min_feature = scaled<float>(
                         Arachne::make_paths_params(int(layer_id), print_object.config(), print_object.print()->config()).min_feature_size);
-                    capture_unprintable_paint(layer, layer_range, regions, unprintable_mode, min_feature, may_take, unprintable_cross_parts);
+                    capture_unprintable_paint(layer, layer_range, regions, unprintable_mode, min_feature, may_take, unprintable_cross_parts,
+                                              slit_radius);
                 }
 
                 // Re-create Surfaces of LayerRegions.
@@ -2418,6 +2444,9 @@ static void apply_small_feature_additions(PrintObject &print_object, std::vector
 // run dropped, the rest of it goes too wherever the layer below has room for half a line. Half a line
 // is enough there: the lower layer's outer wall then lies wholly outside this layer's new edge, where
 // it rises all the way (see raise_mode_offset in ContourZ.cpp).
+// The lines that rise into a dropped spot are the layer below's, so a region's spot is dropped only where the layer
+// below is of the region's filament: elsewhere the other filament would show in its place, as where a shallow lake's
+// water lies one layer deep on the ground along its shore.
 // What each region loses goes to region_dropped, by region and layer like region_slices.
 static void drop_thin_top_zones(const PrintObject &print_object, const std::vector<std::vector<ExPolygons>> &top_slices,
                                 std::vector<std::vector<ExPolygons>> &region_slices, const std::vector<char> &raises,
@@ -2518,15 +2547,37 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
         }
     });
 
+    // Each layer's area by filament, before anything is dropped, for the layer above to drop onto.
+    std::vector<int> filament(region_slices.size());
+    for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id)
+        filament[region_id] = print_object.printing_region(region_id).config().outer_wall_filament_id.value;
+    std::vector<std::map<int, ExPolygons>> by_filament(num_layers);
+    tbb::parallel_for(tbb::blocked_range<size_t>(1, num_layers), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id)
+            if (! dropped[layer_id].empty()) {
+                std::map<int, ExPolygons> &below = by_filament[layer_id - 1];
+                for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id)
+                    append(below[filament[region_id]], region_slices[region_id][layer_id - 1]);
+                for (auto &[filament_id, expolygons] : below)
+                    expolygons = union_ex(expolygons);
+            }
+    });
+
     region_dropped.assign(region_slices.size(), std::vector<ExPolygons>(num_layers));
     for (size_t region_id = 0; region_id < region_slices.size(); ++ region_id)
         if (raises[region_id])
             tbb::parallel_for(tbb::blocked_range<size_t>(1, num_layers), [&](const tbb::blocked_range<size_t> &range) {
                 for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id)
                     if (! dropped[layer_id].empty() && ! region_slices[region_id][layer_id].empty()) {
-                        ExPolygons kept = diff_ex(region_slices[region_id][layer_id], dropped[layer_id]);
+                        const auto below = by_filament[layer_id - 1].find(filament[region_id]);
+                        if (below == by_filament[layer_id - 1].end())
+                            continue;
+                        const ExPolygons drop = intersection_ex(dropped[layer_id], below->second);
+                        if (drop.empty())
+                            continue;
+                        ExPolygons kept = diff_ex(region_slices[region_id][layer_id], drop);
                         // Where a dropped spot runs along the outline, the cut leaves slivers next to nothing wide.
-                        const ExPolygons near_drop = offset_ex(dropped[layer_id], float(2 * SCALED_EPSILON));
+                        const ExPolygons near_drop = offset_ex(drop, float(2 * SCALED_EPSILON));
                         kept.erase(std::remove_if(kept.begin(), kept.end(), [&near_drop](const ExPolygon &piece) {
                                        return piece.area() < sqr(scale_(0.05)) &&
                                               std::any_of(near_drop.begin(), near_drop.end(), [&piece](const ExPolygon &near) {

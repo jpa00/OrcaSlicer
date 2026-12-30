@@ -569,6 +569,59 @@ TEST_CASE("A painted slope keeps its paint on top where raising lines drops thin
     CHECK(shown > 0.);
 }
 
+TEST_CASE("Raising lines keeps the thin edge of a shallow lake that lies on another filament", "[ContourZ]")
+{
+    // A 20 x 20 x 2 mm block of ground in filament 1, under water in filament 2 whose top rises from the block's top at
+    // x = 0 to 0.5 mm above it at x = 20, 1.4 degrees: each layer's step is 4 mm wide. Along the shore the water is a
+    // single layer deep, on the ground. Dropping its thin edge there would raise the ground into it, and the ground
+    // would show where the water should: so what shows of the ground is what shows without raising lines. Over water,
+    // thin spots still drop.
+    auto slice = [](bool zaa_enabled, Print &print, Model &model) {
+        indexed_triangle_set wedge;
+        wedge.vertices = { { 0.f, 0.f, 2.f }, { 20.f, 0.f, 2.f }, { 20.f, 20.f, 2.f }, { 0.f, 20.f, 2.f }, { 20.f, 0.f, 2.5f }, { 20.f, 20.f, 2.5f } };
+        wedge.indices  = { { 0, 2, 1 }, { 0, 3, 2 }, { 0, 4, 5 }, { 0, 5, 3 }, { 1, 2, 5 }, { 1, 5, 4 }, { 0, 1, 4 }, { 3, 5, 2 } };
+        ModelObject *object = model.add_object();
+        object->add_volume(make_cube(20., 20., 2.));
+        object->add_volume(TriangleMesh(std::move(wedge)))->config.set("extruder", 2);
+        object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+        object->ensure_on_bed();
+        print.apply(model, Test::multifilament_config(2, {
+            { "layer_height", layer_height }, { "initial_layer_print_height", 0.2 }, { "max_layer_height", "0.3" }, { "min_layer_height", "0.05" },
+            { "zaa_enabled", zaa_enabled ? "1" : "0" }, { "zaa_type", "raise" }, { "skirt_loops", 0 }, { "brim_type", "no_brim" },
+            { "enable_prime_tower", "0" } }));
+        print.set_status_silent();
+        print.process();
+    };
+    struct Shown { double ground = 0., water_layers = 0.; };
+    auto shown = [&slice](bool zaa_enabled) {
+        Print print;
+        Model model;
+        slice(zaa_enabled, print, model);
+        const auto layers = print.objects().front()->layers();
+        Shown      out;
+        for (size_t layer_id = 0; layer_id + 1 < layers.size(); ++ layer_id) {
+            const Layer &layer = *layers[layer_id];
+            ExPolygons   ground;
+            for (const LayerRegion *region : layer.regions())
+                if (region->region().config().outer_wall_filament_id.value == 1)
+                    for (const Surface &surface : region->slices.surfaces)
+                        ground.emplace_back(surface.expolygon);
+            out.ground += unscale<double>(unscale<double>(area(intersection_ex(diff_ex(layer.lslices, layers[layer_id + 1]->lslices), ground))));
+            if (layer.print_z > 2.15)
+                out.water_layers += unscale<double>(unscale<double>(area(layer.lslices)));
+        }
+        return out;
+    };
+    const Shown plain  = shown(false);
+    const Shown raised = shown(true);
+    CAPTURE(plain.ground, raised.ground, plain.water_layers, raised.water_layers);
+    // Plain slicing shows the ground where the water is under half a layer deep, x 0 .. 2.
+    CHECK_THAT(plain.ground, Catch::Matchers::WithinAbs(40., 4.));
+    CHECK_THAT(raised.ground, Catch::Matchers::WithinAbs(plain.ground, 2.));
+    // Over water, the 4 mm steps drop their thin halves.
+    CHECK(raised.water_layers < plain.water_layers - 50.);
+}
+
 TEST_CASE("Raising lines drops a dome's thin ring whole, not in arcs", "[ContourZ]")
 {
     // On the layer whose step below is about a line wide, the mesh's unevenness gives some arcs of the
@@ -715,6 +768,43 @@ TEST_CASE("A slope's top band keeps its concentric loops off the layer above, so
     CAPTURE(plain, raised);
     CHECK(plain > 100);
     CHECK(raised == 0);
+}
+
+TEST_CASE("A dome's top band about a line wide prints whole, not in dashes", "[ContourZ]")
+{
+    // A dome's layers step out further towards its pole, so on one layer the band of top along the edge, inside the
+    // one wall under the top surface, is about a line wide, and the mesh's unevenness makes it a little narrower or
+    // wider along its length. Filled on its own, it would be shrunk by half a line from each side down to slivers.
+    const double height = GENERATE(1.7, 2.5);
+    Print        print;
+    Model        model;
+    slice_parts({ make_dome(43., height, 96, 48, 0.01) },
+                contour_config(true, "raise", { { "wall_generator", "arachne" }, { "only_one_wall_top", "1" },
+                                                { "top_surface_pattern", "concentric" }, { "top_surface_expansion", "0" } }),
+                print, model);
+    // What shows of each layer and no line covers, leaving out the small caps near the pole.
+    double      bare = 0.;
+    std::string where;
+    for (const Layer *layer : print.objects().front()->layers()) {
+        if (layer->upper_layer == nullptr || unscale<double>(unscale<double>(area(layer->upper_layer->lslices))) < 40.)
+            continue;
+        Polygons covered;
+        for (const LayerRegion *region : layer->regions())
+            for (const ExtrusionEntityCollection *collection : { &region->perimeters, &region->fills })
+                for_each_path(*collection, [&covered](const ExtrusionPath &path) {
+                    Polyline line;
+                    for (const Point3 &p : path.polyline.points)
+                        line.points.emplace_back(p.x(), p.y());
+                    append(covered, offset(line, scaled<float>(0.5 * path.width + 0.02)));
+                });
+        const double layer_bare = unscale<double>(unscale<double>(area(
+            opening_ex(diff_ex(diff_ex(layer->lslices, layer->upper_layer->lslices), covered), scaled<float>(0.03)))));
+        if (layer_bare > 0.01)
+            where += "layer " + std::to_string(layer->id()) + ": " + std::to_string(layer_bare) + " mm2; ";
+        bare += layer_bare;
+    }
+    CAPTURE(height, where);
+    CHECK(bare < 0.1);
 }
 
 TEST_CASE("A lower full-rise share lets the inner walls just under the next layer's edge rise", "[ContourZ]")

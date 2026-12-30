@@ -217,6 +217,12 @@ the filament: a speck of a part's filament at its boundary with another part, sa
 prints in the other part's filament and settings. Neither choice suits every model, hence the setting. Only areas
 that would print nothing move, so the colors of everything that prints stay as they are.
 
+Parts meet only within the precision of their meshes, so their slices can be micrometres apart: the tip of a
+submerged peak stands in a hole of the water over it, a hair wider than the tip. Areas less than twice
+`slice_closing_radius` apart therefore count as touching, and as one island, and an area that moves takes the gap
+around it to its new region. Otherwise the tip would be an island of its own that keeps its filament and prints
+nothing, and the water would wall the hole around it in a loop too small to print cleanly.
+
 ## Parts taking over paint of their filament
 
 A painted area prints with its part's settings; only its filament changes. Where a part of that filament has
