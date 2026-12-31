@@ -334,6 +334,22 @@ connected to them across layers only. The tests cover:
 - **Height ranges:** one that the part reaches, and one that it doesn't.
 - **Surface counts as painted:** the depth of a covering part into the block below is taken over.
 
+## Slits between regions
+
+Slicing closes gaps narrower than twice `slice_closing_radius` within a part, but painted areas and the slices of
+neighbouring parts are cut from one another along lines that their meshes give only within their precision. On a
+shallow slope a height difference of micrometres moves such a line by tens of them, and the cuts leave zero-width
+slits, spikes and pinched holes in the regions. The wall generator shrinks a region by half the outer wall's spacing
+first, which opens each slit into a gap that splits the region, in places into pieces too narrow to print. On the
+Globe this cut Gotland, a low island just above the water around it, into strips along such slits.
+
+So `close_region_slits` runs at the end of `apply_mm_segmentation`, after the take-over, on every layer with more
+than one region, when `slice_closing_radius` is positive. Each region first loses its zero-width spikes (an opening
+by ten times `EPSILON`), as a slit's other side is often a spike of the region beside it. Then it is closed by
+`slice_closing_radius`, as within a part, where no other region lies and nothing was dropped for Z contouring
+(`zaa_dropped`). On the Globe's plate 9 it changes the top colour seen from above on about 100 mm² of 17,000,
+with as many of those cells matching the paint as before.
+
 ## Per-filament overrides
 
 `filament_minimum_paint_depth` holds one value per filament; a negative value means no override. It is a

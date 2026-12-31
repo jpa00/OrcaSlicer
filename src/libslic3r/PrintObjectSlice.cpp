@@ -1316,6 +1316,58 @@ static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegio
     }
 }
 
+// Slicing closes gaps narrower than twice slice_closing_radius within a part, but painted areas and the slices of
+// neighbouring parts are cut from one another along lines that their meshes give only within their precision, and on a
+// shallow slope a height difference of micrometres moves such a line by tens of them. The cuts leave zero-width slits,
+// spikes and pinched holes in the regions. The wall generator shrinks a region by half the outer wall's spacing first,
+// which opens each slit into a gap that splits the region, in places into pieces too narrow to print, as along a low
+// island just above the water around it. So each region loses its zero-width spikes, as a slit's other side is often
+// one of the region beside it, and is then closed as within a part, where no other region lies and nothing was dropped
+// for Z contouring.
+template<typename ThrowOnCancel>
+static void close_region_slits(PrintObject &print_object, ThrowOnCancel throw_on_cancel)
+{
+    const float radius = scaled<float>(print_object.config().slice_closing_radius.value);
+    if (radius <= 0.f)
+        return;
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, print_object.layer_count()), [&print_object, radius, throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_id = range.begin(); layer_id < range.end(); ++layer_id) {
+            throw_on_cancel();
+            Layer &layer = *print_object.get_layer(int(layer_id));
+            if (layer.region_count() < 2)
+                continue;
+            const size_t             num_regions = size_t(layer.region_count());
+            std::vector<ExPolygons>  slices(num_regions);
+            std::vector<BoundingBox> boxes(num_regions);
+            Polygons                 dropped;
+            for (size_t region_id = 0; region_id < num_regions; ++region_id) {
+                const LayerRegion &layerm = *layer.get_region(int(region_id));
+                append(dropped, to_polygons(layerm.zaa_dropped));
+                if (layerm.slices.empty())
+                    continue;
+                slices[region_id] = opening_ex(to_expolygons(layerm.slices.surfaces), scaled<float>(10. * EPSILON));
+                if (!slices[region_id].empty())
+                    boxes[region_id] = get_extents(slices[region_id]);
+            }
+            for (size_t region_id = 0; region_id < num_regions; ++region_id) {
+                if (slices[region_id].empty())
+                    continue;
+                ExPolygons        closed = closing_ex(slices[region_id], radius);
+                const BoundingBox box    = get_extents(closed).inflated(coord_t(radius));
+                Polygons          others = ClipperUtils::clip_clipper_polygons_with_subject_bbox(dropped, box);
+                for (size_t other_id = 0; other_id < num_regions; ++other_id)
+                    if (other_id != region_id && boxes[other_id].defined && boxes[other_id].overlap(box))
+                        append(others, ClipperUtils::clip_clipper_polygons_with_subject_bbox(to_polygons(slices[other_id]), box));
+                slices[region_id] = others.empty() ? std::move(closed) : diff_ex(closed, others);
+                boxes[region_id]  = slices[region_id].empty() ? BoundingBox() : get_extents(slices[region_id]);
+            }
+            for (size_t region_id = 0; region_id < num_regions; ++region_id)
+                if (!layer.get_region(int(region_id))->slices.empty() || !slices[region_id].empty())
+                    layer.get_region(int(region_id))->slices.set(std::move(slices[region_id]), stInternal);
+        }
+    });
+}
+
 // paint_parts_take_over: paint of a filament that is connected to a part of that filament, within a layer where they
 // touch and between layers where they overlap, moves to that part's region and prints with its settings. A connected
 // set goes as a whole to the part with the most contact; parts whose walls are generated together anyway count
@@ -1961,6 +2013,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
 
     if (print_object.config().paint_parts_take_over.value)
         take_over_painted_areas(print_object, throw_on_cancel);
+    close_region_slits(print_object, throw_on_cancel);
 }
 
 // Returns whether any geometry moved to a fuzzy skin region, which is what makes an object print

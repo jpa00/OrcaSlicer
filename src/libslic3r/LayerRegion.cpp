@@ -669,6 +669,66 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
         expansion_zones.at(0).parameters = RegionExpansionParameters::build(expansion_top, expansion_step, max_nr_expansion_steps);
         tops = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, expansion_zones, closing_radius);
     }
+    if (raise) {
+        // The band took the shell before the bottoms grew, so a bottom too narrow for a line of its own, as where this
+        // layer lies on the tip of another part's submerged peak, keeps its size. Slivers of shell or sparse infill are
+        // left between it and the band, or none at all where the horizontal shells dropped a thin piece of sparse
+        // infill. Each prints as nothing, a hole in the band, so such pieces join the top they touch, also through one
+        // another.
+        const float spacing = float(this->flow(frTopSolidInfill).scaled_spacing());
+        auto        thin    = [spacing](const ExPolygon &expoly) { return opening_ex(ExPolygons{ expoly }, 0.5f * spacing).empty(); };
+        // Thin pieces by where they came from: 0 bottoms, 1 shell, 2 sparse infill, 3 no surface.
+        std::vector<std::pair<ExPolygon, int>> candidates;
+        auto take_thin = [&](ExPolygons &from, int origin) {
+            from.erase(std::remove_if(from.begin(), from.end(), [&](ExPolygon &expoly) {
+                if (! thin(expoly))
+                    return false;
+                candidates.emplace_back(std::move(expoly), origin);
+                return true;
+            }), from.end());
+        };
+        Polygons covered = to_polygons(bridges.surfaces);
+        append(covered, to_polygons(bottoms));
+        append(covered, to_polygons(tops));
+        append(covered, to_polygons(expansion_zones[0].expolygons));
+        append(covered, to_polygons(expansion_zones[1].expolygons));
+        ExPolygons uncovered = diff_ex(this->fill_expolygons, covered);
+        bottoms.erase(std::remove_if(bottoms.begin(), bottoms.end(), [&](Surface &bottom) {
+            if (bottom.surface_type != stBottom || ! thin(bottom.expolygon))
+                return false;
+            candidates.emplace_back(std::move(bottom.expolygon), 0);
+            return true;
+        }), bottoms.end());
+        take_thin(expansion_zones[0].expolygons, 1);
+        take_thin(expansion_zones[1].expolygons, 2);
+        take_thin(uncovered, 3);
+        Polygons top_area = to_polygons(tops);
+        bool     any      = false;
+        for (bool joined = true; joined && ! candidates.empty();) {
+            joined = false;
+            const Polygons reach = offset(top_area, scaled<float>(0.05));
+            candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](std::pair<ExPolygon, int> &candidate) {
+                if (intersection(to_polygons(candidate.first), reach).empty())
+                    return false;
+                append(top_area, to_polygons(std::move(candidate.first)));
+                joined = any = true;
+                return true;
+            }), candidates.end());
+        }
+        // Pieces that touch no top stay where they were, a thin bottom with the shell.
+        for (std::pair<ExPolygon, int> &candidate : candidates)
+            if (candidate.second < 2)
+                expansion_zones[0].expolygons.emplace_back(std::move(candidate.first));
+            else if (candidate.second == 2)
+                expansion_zones[1].expolygons.emplace_back(std::move(candidate.first));
+        if (any) {
+            Surface top_templ(stTop, {});
+            top_templ.thickness = layer_thickness;
+            tops.clear();
+            for (ExPolygon &expoly : union_safety_offset_ex(top_area))
+                tops.emplace_back(top_templ, std::move(expoly));
+        }
+    }
 
     // turn too small internal regions into solid regions according to the user setting
     if (!this->layer()->object()->print()->config().spiral_mode && this->region().config().sparse_infill_density.value > 0) {

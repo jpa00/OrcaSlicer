@@ -103,7 +103,10 @@ their outermost loop, the one that shows, against the layer's wall; narrow parts
 like a wide top's corners and tips, stay with it. A band about one line wide must grow: a fill first shrinks
 its area by half a line from each side, and the mesh's unevenness leaves only slivers of such a band, which
 print as dashes with gap fill between them. Bits of shell too thin for a line of their own, which would
-print as nothing, join the wide top they touch. Tops still grow over sparse infill.
+print as nothing, join the wide top they touch. So do bottoms, slivers of sparse infill and leftovers no surface
+covers that are too thin for a line, when they touch a top directly or through one another: where a layer lies on
+the tip of another part's submerged peak, such pieces sit between the bottom and the band and leave holes in it.
+Tops still grow over sparse infill.
 
 The top band takes its shell before the bottom surfaces grow into it, unlike plain slicing, where bottoms
 go first. A bottom grows by the width of its region's walls, which for a part printed all in walls, like
