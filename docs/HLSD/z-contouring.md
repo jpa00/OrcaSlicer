@@ -59,7 +59,11 @@ contour, at least 2 mm long: a shorter dropped piece is kept, unless the thin sp
 as a whole, and once a thin spot has a run dropped, the rest of it is dropped too wherever the layer
 below has room for half a line, however long the gaps between runs. Half a line is enough there, as the
 lower layer's outer wall then lies wholly outside the new edge, where it rises all the way (see
-Contouring). The edge thus only steps where one contour runs from a full line's room to less than half
+Contouring). Where the room hovers about half a line, the rest still breaks into pieces, and each gap
+between them would leave a spike of the layer out to its edge, which the outer wall traces as a tooth with
+a stub at its tip. So a gap shorter than a run between dropped pieces is dropped too where the layer below
+has room for a quarter of a line. In such a gap the lower wall lies partly under the new edge and rises
+less: half way where the room is a quarter of a line, nearly all the way where it is just under half. The edge thus only steps where one contour runs from a full line's room to less than half
 of one, which takes a real change of slope along it, not the mesh's unevenness. A sliver of the layer that the drop cuts off and that lies all within the
 thin spot is dropped with it. Left in, it would print nothing, or `small_feature_clustering` would grow
 it back onto the layer, and the specks of the layers above it in turn.

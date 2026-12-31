@@ -806,6 +806,71 @@ TEST_CASE("Raising lines drops a dome's thin ring whole, not in arcs", "[Contour
     }
 }
 
+TEST_CASE("Raising lines leaves no short spikes of a layer between the pieces it drops along the edge", "[ContourZ]")
+{
+    // A dome stretched along one axis slopes more steeply across it, so a layer's step below leaves room for a
+    // full line toward the ends of the long axis and less toward the short one. Where the room bottoms out at
+    // about half a line, it stays there along a stretch of the edge, and the mesh's unevenness tips the choice
+    // to drop the rest of the thin ring every few tenths of a millimetre. A spot kept between dropped pieces
+    // reaches out to the edge, and the outer wall traces it as a tooth: along the edge, kept and dropped
+    // alternate only in runs.
+    const double sphere    = GENERATE(15., 25.);
+    const double stretch   = GENERATE(1.5, 2.);
+    const double roughness = GENERATE(0.01, 0.02);
+    TriangleMesh dome = make_dome(sphere, 4., 96, 64, roughness);
+    dome.scale(Vec3f(float(stretch), 1.f, 1.f));
+    auto slices_for = [&dome](bool zaa_enabled) {
+        Print print;
+        Model model;
+        slice_parts({ dome }, contour_config(zaa_enabled, "raise"), print, model);
+        std::vector<ExPolygons> slices;
+        for (const Layer *layer : print.objects().front()->layers())
+            slices.push_back(layer->lslices);
+        return slices;
+    };
+    const std::vector<ExPolygons> plain  = slices_for(false);
+    const std::vector<ExPolygons> raised = slices_for(true);
+    REQUIRE(plain.size() == raised.size());
+    const double step = 0.05;
+    for (size_t layer_id = 1; layer_id < plain.size(); ++ layer_id) {
+        if (plain[layer_id].size() != 1 || diff_ex(plain[layer_id], raised[layer_id]).empty())
+            continue;
+        const Polygon &outline = plain[layer_id].front().contour;
+        // The dome's top may be all one thin spot.
+        if (unscale<double>(outline.length()) < 20.)
+            continue;
+        // Along the layer's outline, whether the layer still reaches it.
+        const ExPolygons  reach = offset_ex(raised[layer_id], float(scale_(step)));
+        std::vector<char> kept;
+        for (const Line &line : outline.lines()) {
+            const int samples = std::max(1, int(std::ceil(unscale<double>(line.length()) / step)));
+            for (int i = 0; i < samples; ++ i) {
+                const Point p = line.a + ((line.b - line.a).cast<double>() * (double(i) / samples)).cast<coord_t>();
+                kept.push_back(std::any_of(reach.begin(), reach.end(), [&p](const ExPolygon &e) { return e.contains(p); }));
+            }
+        }
+        const auto first_dropped = std::find(kept.begin(), kept.end(), 0);
+        if (first_dropped == kept.end() || std::find(kept.begin(), kept.end(), 1) == kept.end())
+            continue;
+        // The kept runs, going round from a dropped spot.
+        std::rotate(kept.begin(), first_dropped, kept.end());
+        const double sample = unscale<double>(outline.length()) / kept.size();
+        double       run    = 0.;
+        double       shortest = std::numeric_limits<double>::max();
+        for (char k : kept)
+            if (k)
+                run += sample;
+            else if (run > 0.) {
+                shortest = std::min(shortest, run);
+                run      = 0.;
+            }
+        if (run > 0.)
+            shortest = std::min(shortest, run);
+        CAPTURE(sphere, stretch, roughness, layer_id, shortest);
+        CHECK(shortest > 1.);
+    }
+}
+
 TEST_CASE("An inner wall along the outline of the layer above rises smoothly, not in patches", "[ContourZ]")
 {
     // On a dome the inner walls of some layers run right along the next layer's outline, which the

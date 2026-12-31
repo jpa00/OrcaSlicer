@@ -2496,7 +2496,9 @@ static void apply_small_feature_additions(PrintObject &print_object, std::vector
 // shorter than a run are kept, unless all of the thin spot is that small, and once a thin spot has a
 // run dropped, the rest of it goes too wherever the layer below has room for half a line. Half a line
 // is enough there: the lower layer's outer wall then lies wholly outside this layer's new edge, where
-// it rises all the way (see raise_mode_offset in ContourZ.cpp).
+// it rises all the way (see raise_mode_offset in ContourZ.cpp). Where the room hovers about half a line,
+// a gap shorter than a run between dropped pieces goes too where there is room for a quarter of a line:
+// kept, it would be a spike of the layer out to its edge, which the outer wall traces as a tooth.
 // The lines that rise into a dropped spot are the layer below's, so a region's spot is dropped only where the layer
 // below is of the region's filament and has room for a line: elsewhere the other filament would show in its place, as
 // where a shallow lake's water lies one layer deep on the ground along its shore. Nor is it dropped next to where it
@@ -2511,9 +2513,11 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
     // Slices of different slicing planes that differ by less than this are taken as the same.
     const float  same       = float(scale_(0.005));
     // The shortest run along a contour that is dropped or kept, and the share of a line's width the
-    // layer below must have room for to drop the rest of a thin spot with a run dropped.
-    const double min_run    = scale_(2.);
-    const double gap_room   = 0.5;
+    // layer below must have room for to drop the rest of a thin spot with a run dropped, and a gap
+    // shorter than a run between dropped pieces.
+    const double min_run     = scale_(2.);
+    const double gap_room    = 0.5;
+    const double bridge_room = 0.25;
 
     // The object's outline at each layer's slicing plane and at its raise plane.
     std::vector<ExPolygons> mid(num_layers), top(num_layers);
@@ -2582,6 +2586,11 @@ static void drop_thin_top_zones(const PrintObject &print_object, const std::vect
                         with_run.push_back(spot);
                 }
                 drop = union_ex(drop, intersection_ex(with_run, opening_ex(exposed, float(scale_(0.5 * gap_room * line_width)))));
+                // Where the room hovers about half a line, the rest breaks into pieces, and each gap between them
+                // leaves a spike of the layer out to its edge, which the outer wall traces as a tooth. A gap shorter
+                // than a run goes too where the layer below has room for a quarter of a line.
+                drop = union_ex(drop, intersection_ex(intersection_ex(with_run, closing_ex(drop, float(0.5 * min_run))),
+                                                      opening_ex(exposed, float(scale_(0.5 * bridge_room * line_width)))));
             }
             // A sliver of the layer that the drop cuts off and that is all thin spot goes with it. Left in,
             // it prints nothing, or small feature clustering grows it back onto the layer, and the specks of
