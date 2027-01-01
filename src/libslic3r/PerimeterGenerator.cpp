@@ -2793,7 +2793,13 @@ void PerimeterGenerator::process_arachne()
                         // Get final top ExPolygons (bridges were excluded above, so they stay walled).
                         return intersection_ex(top, contour);
                     }
+                    // Where the band is narrower still, about the opening's width, the opening cuts it into pieces wherever
+                    // the mesh takes it under, and at each cut the inner walls run a spur across the band. What is left of
+                    // the band in a gap between pieces shorter than a run stays top.
+                    const ExPolygons raw = top;
                     top = opening_ex(top, 0.5f * top_surface_min_width);
+                    if (!top.empty())
+                        top = union_ex(top, intersection_ex(closing_ex(top, float(scale_(1.))), raw));
                     top.erase(std::remove_if(top.begin(), top.end(), [](const ExPolygon &piece) { return piece.contour.length() < scale_(4.); }),
                               top.end());
                     top = intersection_ex(offset_ex(top, float(perimeter_width * 0.85)), contour);

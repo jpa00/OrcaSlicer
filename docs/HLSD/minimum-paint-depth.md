@@ -218,10 +218,12 @@ prints in the other part's filament and settings. Neither choice suits every mod
 that would print nothing move, so the colors of everything that prints stay as they are.
 
 Parts meet only within the precision of their meshes, so their slices can be micrometres apart: the tip of a
-submerged peak stands in a hole of the water over it, a hair wider than the tip. Areas less than twice
-`slice_closing_radius` apart therefore count as touching, and as one island, and an area that moves takes the gap
+submerged peak stands in a hole of the water over it, a hair wider than the tip. An area in a hole of what prints around it
+therefore counts as touching what lies less than twice `slice_closing_radius` from it, and an area that moves takes the gap
 around it to its new region. Otherwise the tip would be an island of its own that keeps its filament and prints
-nothing, and the water would wall the hole around it in a loop too small to print cleanly.
+nothing, and the water would wall the hole around it in a loop too small to print cleanly. Outside the other area
+only areas that touch count: a speck of land just above the water beside a shore is no tip under it, and given to
+the water it would print water on land.
 
 ## Parts taking over paint of their filament
 

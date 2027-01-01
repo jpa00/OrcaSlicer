@@ -729,6 +729,45 @@ TEST_CASE("An unprintable speck of one part in a hole of another goes to it acro
     CHECK(holes == 0);
 }
 
+TEST_CASE("An unprintable speck of one part just outside another keeps its filament across the meshes' gap", "[MultiMaterialSegmentation]")
+{
+    // A 4 x 4 x 2 mm block in filament 2 with a 0.2 x 0.2 mm pin of filament 1 standing `gap` off its face x = 4, as a
+    // peak of land just above the water stands beside a shore. The pin is too small for the Arachne wall generator and
+    // prints nothing, but it is no tip in a hole of the block: it keeps its filament.
+    const double gap = GENERATE(0.002, 0.02);
+    CAPTURE(gap);
+    Print        print;
+    Model        model;
+    ModelObject *object = model.add_object();
+    object->name        = "pin_beside_block";
+    ModelVolume *water  = object->add_volume(make_cube(4., 4., 2.));
+    water->config.set("extruder", 2);
+    TriangleMesh pin = make_cube(0.2, 0.2, 2.);
+    pin.translate(float(4. + gap), 1.9f, 0.f);
+    object->add_volume(std::move(pin));
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->ensure_on_bed();
+    // Paint on the block's face x = 0, so that the object is segmented.
+    const indexed_triangle_set &its = water->mesh().its;
+    TriangleSelector            selector(water->mesh());
+    for (size_t facet_idx = 0; facet_idx < its.indices.size(); ++facet_idx)
+        if (its_face_normal(its, int(facet_idx)).x() < -0.99f)
+            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder3);
+    REQUIRE(water->mmu_segmentation_facets.set(selector));
+    print.apply(model, painted_cube_config(0., { { "wall_generator", "arachne" },
+                                                 { "paint_keep_within_part", "1" },
+                                                 { "paint_unprintable_areas", "reverse_filament_order" },
+                                                 { "paint_unprintable_areas_cross_parts", "1" } }, 3));
+    print.set_status_silent();
+    print.process();
+
+    const Layer *layer = layer_at(*print.objects().front(), 1.);
+    REQUIRE(layer != nullptr);
+    CHECK_THAT(area(painted_area(*layer, 1)) * SCALING_FACTOR * SCALING_FACTOR, WithinAbs(0.04, 0.005));
+    // The block's filament and its paint on the face x = 0 keep the block, and no more.
+    CHECK_THAT(area(union_ex(painted_area(*layer, 2), painted_area(*layer, 3))) * SCALING_FACTOR * SCALING_FACTOR, WithinAbs(16., 0.05));
+}
+
 namespace {
 
 // A part of filament 2 below the block of block_on_water, over y0 .. y1, with settings of its own.

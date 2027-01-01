@@ -88,7 +88,8 @@ across it to the outer wall. So in raise mode `PerimeterGenerator` cuts only wha
 width. The band's width wobbles the other way too: where it passes the minimum width for only a short stretch,
 taking it as top would cut the rising inner wall there and leave a small loop of top fill in the gap, with the
 next walls bent around it. So a top piece shorter than the thin spots that are dropped, under 2 mm along the band,
-leaves the inner walls whole.
+leaves the inner walls whole. Where the band is narrower still, about half the minimum width, even that opening
+cuts it into pieces, so what is left of the band in a gap under 2 mm between pieces stays top too.
 
 The top is grown by most of a line to hide the wall line. Along a strip inside the outer wall under two lines
 wide, as where a narrow arm of water lies between two shores, a sliver of top left by the next layer then takes

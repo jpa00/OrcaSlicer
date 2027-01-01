@@ -1112,10 +1112,11 @@ static bool arachne_prints(const ExPolygon &island, const Flow &outer, const Flo
 // among several. Regions with the same wall filament are printed together, so an area is all of one filament that
 // touches. It moves to its part's region of the new filament; with paint_keep_within_part, only where that filament may
 // take area from the part, unless cross_parts lets it go to the region of a neighbouring part that has the filament.
-// Parts meet only within the precision of their meshes, so areas less than twice gap apart count as touching, and
-// an area that moves takes the gap to its new region with it: a speck of one part in a hole of another, as a
-// submerged peak's tip in a layer of the water over it, would otherwise be an island of its own, and the hole a
-// wall loop around it.
+// Parts meet only within the precision of their meshes, so an area in a hole of what prints around it counts as touching
+// what lies less than twice gap from it, and when it moves it takes the gap to its new region with it: a speck of one
+// part in a hole of another, as a submerged peak's tip in a layer of the water over it, would otherwise be an island of
+// its own, and the hole a wall loop around it. Outside, as a peak of land just above the water beside a shore, only
+// what it touches counts: such a speck is land, not a tip under the water.
 // regions are the layer's regions by print object region id.
 template<typename MayTake>
 static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegions::LayerRangeRegions &layer_range,
@@ -1193,14 +1194,23 @@ static void capture_unprintable_paint(const Layer &layer, const PrintObjectRegio
             }
         if (!any_lost || in.size() < 2)
             continue;
-        // What each area that prints nothing touches.
+        // What each area that prints nothing touches: directly, or across the meshes' gap where it lies in a hole of
+        // what prints around it.
+        Polygons printing;
+        for (size_t i : in)
+            if (areas[i].prints)
+                append(printing, to_polygons(areas[i].expolygon));
+        const ExPolygons                 around = gap > 0.f ? closing_ex(printing, gap) : union_ex(printing);
         std::vector<std::vector<size_t>> touching(in.size());
         for (size_t a = 0; a < in.size(); ++a) {
             const Area &area = areas[in[a]];
             if (area.prints)
                 continue;
-            const BoundingBox box   = area.box.inflated(coord_t(2.f * reach));
-            const ExPolygons  grown = offset_ex(area.expolygon, reach);
+            const Point      &inside   = area.expolygon.contour.front();
+            const bool        enclosed = std::any_of(around.begin(), around.end(), [&inside](const ExPolygon &e) { return e.contour.contains(inside); });
+            const float       within   = enclosed ? reach : float(SCALED_EPSILON);
+            const BoundingBox box      = area.box.inflated(coord_t(2.f * within));
+            const ExPolygons  grown    = offset_ex(area.expolygon, within);
             for (size_t b = 0; b < in.size(); ++b)
                 if (b != a && areas[in[b]].box.overlap(box) &&
                     !intersection_ex(ClipperUtils::clip_clipper_polygons_with_subject_bbox(areas[in[b]].expolygon, box), grown).empty())
