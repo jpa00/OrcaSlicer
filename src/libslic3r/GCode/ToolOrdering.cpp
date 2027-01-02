@@ -812,7 +812,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
             if (!is_mixed[i])
                 continue;
             auto comps = parse_mixed_components(i < comp_strs.size() ? comp_strs[i] : "");
-            if (comps.size() < 2)
+            if (comps.empty())
                 continue;
             mixed_slots_1based.insert(static_cast<unsigned int>(i + 1));
             // Gradient/per-part are only defined for 2-component slots; keep their
@@ -2363,10 +2363,8 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
         if (!is_mixed[i])
             continue;
         slots[i].components = parse_mixed_components(i < comp_strs.size() ? comp_strs[i] : "");
-        if (slots[i].components.size() < 2) {
-            slots[i].components.clear();
+        if (slots[i].components.empty())
             continue;
-        }
         for (unsigned int cid : slots[i].components) {
             unsigned int idx0 = cid - 1;
             if (idx0 >= is_mixed.size() || (idx0 < is_mixed.size() && is_mixed[idx0])) {
@@ -2618,8 +2616,10 @@ void ToolOrdering::resolve_mixed_filaments(const PrintConfig &config)
             }
             auto &s = slots[ext];
 
-            // Skip sublayer splitting for the first layer to preserve bed adhesion.
-            if (sublayer_enabled && layer_idx > 0) {
+            // Skip sublayer splitting for the first layer to preserve bed adhesion, and for a
+            // one-component slot, which has nothing to split: the round-robin below always
+            // resolves it to its only component.
+            if (sublayer_enabled && layer_idx > 0 && s.components.size() > 1) {
                 double lh = calc_slot_lh(ext, lt.print_z);
                 size_t n = s.components.size();
 

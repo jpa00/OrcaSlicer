@@ -1317,7 +1317,10 @@ void MixedFilamentDialog::rebuild_all_combos()
         for (size_t j = 0; j < m_physical_names.size(); ++j) {
             unsigned int phys_1based = (unsigned int)(j + 1);
 
-            if (others_selected.count(phys_1based))
+            // With two rows one filament may be picked in both: the slot then prints that
+            // filament alone (Plater stores it as one component), as a slot of its own with
+            // its own settings, e.g. a shallower paint depth.
+            if (others_selected.count(phys_1based) && m_result.components.size() > 2)
                 continue;
 
             int style = 0;

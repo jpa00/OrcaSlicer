@@ -7552,10 +7552,10 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                         if (const ConfigOptionStrings* comp_opt = config.opt<ConfigOptionStrings>("filament_mixed_components");
                             comp_opt != nullptr && entry.slot < static_cast<int>(comp_opt->values.size())) {
                             const std::vector<unsigned int> comps = parse_mixed_components(comp_opt->values[entry.slot]);
-                            if (comps.size() < 2)
+                            if (comps.empty())
                                 // An empty definition cell counts as broken too: applying it
                                 // would ship a mix the sidebar would only flag later.
-                                mix_error = L("needs at least two components");
+                                mix_error = L("has no components");
                             else
                                 for (unsigned int comp : comps)
                                     if (comp < 1 || size_t(comp) > mixed_final_slot_count ||

@@ -441,6 +441,23 @@ std::string format_mixed_components(const std::vector<unsigned int> &components)
     return out;
 }
 
+void merge_repeated_mixed_components(std::vector<unsigned int> &components, std::vector<int> &weights)
+{
+    std::vector<unsigned int> merged_components;
+    std::vector<int>          merged_weights;
+    for (size_t i = 0; i < components.size(); ++i) {
+        const int  weight = i < weights.size() ? weights[i] : 0;
+        const auto it     = std::find(merged_components.begin(), merged_components.end(), components[i]);
+        if (it == merged_components.end()) {
+            merged_components.push_back(components[i]);
+            merged_weights.push_back(weight);
+        } else
+            merged_weights[size_t(it - merged_components.begin())] += weight;
+    }
+    components = std::move(merged_components);
+    weights    = std::move(merged_weights);
+}
+
 std::string format_mixed_ratios(const std::vector<int> &weights)
 {
     int sum = std::accumulate(weights.begin(), weights.end(), 0);
@@ -503,7 +520,7 @@ std::vector<size_t> check_mixed_filament_integrity(
             continue;
         }
         auto comps = parse_mixed_components(comp_strs[i]);
-        if (comps.size() < 2) {
+        if (comps.empty()) {
             broken.push_back(i);
             continue;
         }
@@ -677,10 +694,8 @@ bool try_parse_mixed_components_strict(const std::string &str,
             return false;
         }
     }
-    if (components.size() < 2) {
-        err = format(_u8L("at least 2 components required (got %1%)"), components.size());
-        return false;
-    }
+    // One component is allowed: such a slot prints with that physical filament alone, but it is
+    // a slot of its own, with its own per-filament settings such as filament_minimum_paint_depth.
     std::set<unsigned int> seen;
     for (unsigned int c : components) {
         if (!seen.insert(c).second) {

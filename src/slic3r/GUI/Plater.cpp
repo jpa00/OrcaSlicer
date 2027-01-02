@@ -4766,6 +4766,14 @@ void Sidebar::update_mixed_filament_list()
                 else
                     delete sub_menu;
 
+                // A mixed slot is painted like any other filament, so it takes a depth override
+                // of its own, e.g. a one-filament slot that paints only a thin skin of that filament.
+                auto* depth_item = menu.Append(wxID_ANY, _L("Minimum paint depth for this project") + dots,
+                                               _L("Override the minimum paint depth of this filament in this project"));
+                menu.Bind(wxEVT_MENU, [this, cfg_idx](wxCommandEvent&) {
+                    edit_filament_paint_depth(int(cfg_idx));
+                }, depth_item->GetId());
+
                 menu.AppendSeparator(); // ORCA use seperator for reducing accidental clicks to delete
 
                 // ORCA use delete item on end of menu to prevent accidental clicks. clicking to submenus(merge) already not allowed by OS
@@ -5040,12 +5048,25 @@ static std::string serialize_mixed_gradient_curve_if_custom(const MixedFilamentR
     return Slic3r::serialize_gradient_curve(gc);
 }
 
+// The dialog's result as it is stored: a filament picked in both rows is one component, the
+// same filament in a slot of its own, and a slot of one filament has no gradient.
+static MixedFilamentResult stored_mixed_filament_result(MixedFilamentResult result)
+{
+    merge_repeated_mixed_components(result.components, result.ratios);
+    if (result.components.size() < 2) {
+        result.gradient_enabled  = false;
+        result.per_part_gradient = false;
+        result.gradient_curve.clear();
+    }
+    return result;
+}
+
 static bool create_mixed_filament_from_result(
     Sidebar* sidebar,
     const MixedFilamentResult& result,
     const std::vector<std::string>& color_strs)
 {
-    if (!sidebar || result.components.size() < 2 || result.ratios.size() < 2)
+    if (!sidebar || result.components.empty() || result.ratios.size() != result.components.size())
         return false;
     if (!dynamic_cast<Plater*>(sidebar->GetParent()))
         return false;
@@ -5183,10 +5204,8 @@ void Sidebar::add_mixed_filament()
     collect_physical_filament_info(color_strs, names, types);
 
     MixedFilamentDialog dlg(this, color_strs, names, types);
-    if (dlg.ShowModal() == wxID_OK) {
-        auto result = dlg.get_result();
-        create_mixed_filament_from_result(this, result, color_strs);
-    }
+    if (dlg.ShowModal() == wxID_OK)
+        create_mixed_filament_from_result(this, stored_mixed_filament_result(dlg.get_result()), color_strs);
 }
 
 void Sidebar::edit_mixed_filament(size_t panel_idx)
@@ -5229,7 +5248,11 @@ void Sidebar::edit_mixed_filament(size_t panel_idx)
                 existing.ratios.push_back((int)(v * 100 + 0.5f));
         }
     }
-    if (existing.components.size() < 2) {
+    if (existing.components.size() == 1 && existing.components[0] >= 1) {
+        // A one-filament slot opens as that filament picked in both rows, the way it was made.
+        existing.components = {existing.components[0], existing.components[0]};
+        existing.ratios = {50, 50};
+    } else if (existing.components.size() < 2) {
         existing.components = {1, 2};
         existing.ratios = {50, 50};
     } else if (existing.ratios.size() != existing.components.size()) {
@@ -5264,8 +5287,8 @@ void Sidebar::edit_mixed_filament(size_t panel_idx)
 
     MixedFilamentDialog dlg(this, existing, color_strs, names, types);
     if (dlg.ShowModal() == wxID_OK) {
-        auto result = dlg.get_result();
-        if (result.components.size() < 2 || result.ratios.size() < 2) return;
+        const MixedFilamentResult result = stored_mixed_filament_result(dlg.get_result());
+        if (result.components.empty() || result.ratios.size() != result.components.size()) return;
 
         // Serialize components
         std::string comp_str;

@@ -99,6 +99,11 @@ std::vector<double> parse_mixed_ratios(const std::string &str, size_t n_componen
 // The text a mixed slot stores in filament_mixed_components, e.g. {1, 3} → "1,3".
 std::string format_mixed_components(const std::vector<unsigned int> &components);
 
+// Merge repeated components into their first occurrence, adding up their weights, e.g.
+// {2, 2} with {50, 50} → {2} with {100}. A slot made of one filament picked twice becomes a
+// one-component slot: that filament alone, in a slot with its own per-filament settings.
+void merge_repeated_mixed_components(std::vector<unsigned int> &components, std::vector<int> &weights);
+
 // The text a mixed slot stores in filament_mixed_sublayer_ratios: the weights normalised to sum to 1,
 // four decimals, e.g. {1, 2} → "0.3333,0.6667". A non-positive sum is read as 100.
 std::string format_mixed_ratios(const std::vector<int> &weights);

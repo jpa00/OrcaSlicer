@@ -31,12 +31,12 @@ namespace {
 // Two physical filaments plus one mixed slot (config index 2, 1-based id 3) blending them 60/40.
 // The mixed arrays are parallel to filament_colour and must be sized to the filament count.
 // Note ConfigOptionBools deserializes on ',' while ConfigOptionStrings uses ';'.
-DynamicPrintConfig mixed_config(bool sublayer_on, const char *ratios = "0.6,0.4")
+DynamicPrintConfig mixed_config(bool sublayer_on, const char *ratios = "0.6,0.4", const char *components = "1,2")
 {
     DynamicPrintConfig config = multifilament_config(3);
     config.set_deserialize_strict({
         {"filament_is_mixed",               "0,0,1"},
-        {"filament_mixed_components",       ";;1,2"},
+        {"filament_mixed_components",       std::string(";;") + components},
         {"filament_mixed_sublayer_ratios",  std::string(";;") + ratios},
         {"filament_mixed_gradient",         "0,0,0"},
         {"filament_mixed_gradient_range",   ";;"},
@@ -152,6 +152,35 @@ TEST_CASE("Whole-layer mixing emits only the nominal layer height", "[MixedFilam
     // No sub-layer split, so the 60/40 sub-heights must never appear.
     CHECK(gc.find(";HEIGHT:0.12") == std::string::npos);
     CHECK(gc.find(";HEIGHT:0.08") == std::string::npos);
+}
+
+TEST_CASE("A mixed slot of one filament prints that filament on every layer", "[MixedFilament]")
+{
+    // Slot 3 is filament 2 alone. There is nothing to blend or split: every layer resolves the slot
+    // to filament 2 (0-based 1), with sub-layer mixing on or off.
+    const bool sublayer_on = GENERATE(false, true);
+    Print print;
+    Model model;
+    init_print({cube(20)}, print, model, mixed_config(sublayer_on, "1", "2"));
+    print.process();
+
+    ToolOrdering &to = const_cast<ToolOrdering &>(print.tool_ordering());
+    REQUIRE(!to.layer_tools().empty());
+    DYNAMIC_SECTION("enable_mixed_color_sublayer " << sublayer_on)
+    {
+        size_t resolved = 0;
+        for (const LayerTools &lt : to.layer_tools()) {
+            CHECK(lt.mixed_sub_layer_groups.empty());
+            for (const auto &[slot, filament] : lt.mixed_filament_resolution) {
+                CHECK(slot == 2u);
+                CHECK(filament == 1u);
+                ++resolved;
+            }
+            // Only the physical filament is left to print.
+            CHECK(std::find(lt.extruders.begin(), lt.extruders.end(), 2u) == lt.extruders.end());
+        }
+        CHECK(resolved == to.layer_tools().size());
+    }
 }
 
 TEST_CASE("By-object prints without mixed filaments keep their used-filament set", "[MixedFilament]")

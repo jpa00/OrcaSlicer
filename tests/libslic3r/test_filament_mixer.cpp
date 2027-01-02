@@ -138,6 +138,58 @@ TEST_CASE("check_mixed_filament_integrity flags dangling component references", 
         auto broken = check_mixed_filament_integrity(is_mixed, {"", "", "1,9"}, 2);
         REQUIRE(broken == std::vector<size_t>{2});
     }
+
+    SECTION("One component resolves") {
+        REQUIRE(check_mixed_filament_integrity(is_mixed, {"", "", "2"}, 2).empty());
+    }
+
+    SECTION("No component is broken") {
+        REQUIRE(check_mixed_filament_integrity(is_mixed, {"", "", ""}, 2) == std::vector<size_t>{2});
+    }
+}
+
+TEST_CASE("A mixed slot of one filament validates, a repeated or missing component does not", "[FilamentMixer]")
+{
+    // Two physical filaments and a mixed slot (1-based id 3).
+    const std::vector<unsigned char> is_mixed  = {0, 0, 1};
+    const std::vector<unsigned char> no_gradient = {0, 0, 0};
+    auto errors_for = [&](const std::string &components, const std::string &ratios) {
+        return validate_mixed_filament_params(is_mixed, {"", "", components}, {"", "", ratios}, no_gradient, {"", "", ""}, {"", "", ""});
+    };
+
+    CHECK(errors_for("2", "1").empty());
+    CHECK(errors_for("1,2", "0.6,0.4").empty());
+    CHECK(errors_for("2,2", "0.5,0.5").count("filament_mixed_components") == 1);
+    CHECK(errors_for("", "").count("filament_mixed_components") == 1);
+    // The ratios still have to match the components, one for one.
+    CHECK(errors_for("2", "0.6,0.4").count("filament_mixed_sublayer_ratios") == 1);
+}
+
+TEST_CASE("merge_repeated_mixed_components folds a repeated filament into one component", "[FilamentMixer]")
+{
+    SECTION("the same filament in both rows is that filament alone") {
+        std::vector<unsigned int> components = {2, 2};
+        std::vector<int>          weights    = {50, 50};
+        merge_repeated_mixed_components(components, weights);
+        CHECK(components == std::vector<unsigned int>{2});
+        CHECK(weights == std::vector<int>{100});
+    }
+
+    SECTION("a repeat among others adds its weight to the first occurrence") {
+        std::vector<unsigned int> components = {3, 1, 3};
+        std::vector<int>          weights    = {20, 50, 30};
+        merge_repeated_mixed_components(components, weights);
+        CHECK(components == std::vector<unsigned int>{3, 1});
+        CHECK(weights == std::vector<int>{50, 50});
+    }
+
+    SECTION("distinct components are kept as they are") {
+        std::vector<unsigned int> components = {1, 2};
+        std::vector<int>          weights    = {60, 40};
+        merge_repeated_mixed_components(components, weights);
+        CHECK(components == std::vector<unsigned int>{1, 2});
+        CHECK(weights == std::vector<int>{60, 40});
+    }
 }
 
 TEST_CASE("remap_mixed_components_on_delete rewrites ids around the deleted slot", "[FilamentMixer]")

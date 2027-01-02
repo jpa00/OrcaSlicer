@@ -13,6 +13,7 @@
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/GCode/ToolOrdering.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
@@ -67,8 +68,9 @@ DynamicPrintConfig painted_cube_config(double depth, const std::vector<std::pair
     return config;
 }
 
-// A 20 mm cube whose facets with a normal close to `normal` are painted with filament 2.
-void init_painted_cube(Print &print, Model &model, const DynamicPrintConfig &config, const Vec3f &normal)
+// A 20 mm cube whose facets with a normal close to `normal` are painted, by default with filament 2.
+void init_painted_cube(Print &print, Model &model, const DynamicPrintConfig &config, const Vec3f &normal,
+                       EnforcerBlockerType filament = EnforcerBlockerType::Extruder2)
 {
     ModelObject *object = model.add_object();
     object->name        = "painted_cube";
@@ -80,7 +82,7 @@ void init_painted_cube(Print &print, Model &model, const DynamicPrintConfig &con
     TriangleSelector            selector(volume->mesh());
     for (size_t facet_idx = 0; facet_idx < its.indices.size(); ++facet_idx)
         if (its_face_normal(its, int(facet_idx)).dot(normal) > 0.99f)
-            selector.set_facet(int(facet_idx), EnforcerBlockerType::Extruder2);
+            selector.set_facet(int(facet_idx), filament);
     REQUIRE(volume->mmu_segmentation_facets.set(selector));
 
     print.apply(model, config);
@@ -381,6 +383,45 @@ TEST_CASE("A project override of one filament's paint depth replaces the object'
     REQUIRE(deep != nullptr);
     CHECK(painted_at(*shell, centre));
     CHECK_FALSE(painted_at(*deep, centre));
+}
+
+TEST_CASE("A mixed slot of one filament paints with its own depth and prints with that filament", "[MultiMaterialSegmentation][MixedFilament]")
+{
+    // Filament 3 is a mixed slot of filament 2 alone, with a project depth of 0.4 mm; the object asks for 1 mm.
+    // The top painted with filament 3 reaches down to print_z 19.6 but not to 19.2, as with a physical filament's
+    // override, and the slot prints with filament 2: a thin skin of filament 2 where filament 2 itself paints 1 mm.
+    Print              print;
+    Model              model;
+    DynamicPrintConfig config = painted_cube_config(1.0, { { "filament_is_mixed", "0,0,1" },
+                                                           { "filament_mixed_components", ";;2" },
+                                                           { "filament_mixed_sublayer_ratios", ";;1" },
+                                                           { "filament_mixed_gradient", "0,0,0" },
+                                                           { "filament_mixed_gradient_range", ";;" },
+                                                           { "filament_mixed_gradient_curve", ";;" },
+                                                           { "filament_mixed_gradient_per_part", "0,0,0" } }, 3);
+    config.set_key_value("filament_minimum_paint_depth", new ConfigOptionFloats({ -1., -1., 0.4 }));
+    init_painted_cube(print, model, config, Vec3f(0.f, 0.f, 1.f), EnforcerBlockerType::Extruder3);
+    print.process();
+
+    const PrintObject &object = *print.objects().front();
+    const Layer       *top    = layer_at(object, CUBE);
+    REQUIRE(top != nullptr);
+    const Point  centre = get_extents(top->lslices).center();
+    const Layer *shell  = layer_at(object, 19.6);
+    const Layer *deep   = layer_at(object, 19.2);
+    REQUIRE(shell != nullptr);
+    REQUIRE(deep != nullptr);
+    CHECK_FALSE(painted_area(*shell, 3).empty());
+    CHECK(painted_area(*deep, 3).empty());
+
+    // The slot resolves to filament 2 (0-based 1) on the layers it paints.
+    size_t resolved = 0;
+    for (const LayerTools &lt : const_cast<ToolOrdering &>(print.tool_ordering()).layer_tools())
+        if (auto it = lt.mixed_filament_resolution.find(2); it != lt.mixed_filament_resolution.end()) {
+            CHECK(it->second == 1u);
+            ++resolved;
+        }
+    CHECK(resolved > 0);
 }
 
 TEST_CASE("A part whose surface counts as painted is printed even where it is thinner than a layer", "[MultiMaterialSegmentation]")

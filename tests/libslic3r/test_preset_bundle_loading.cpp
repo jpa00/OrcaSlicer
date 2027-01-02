@@ -6415,7 +6415,7 @@ TEST_CASE("Published 3MF drops a mixed filament that does not fit the slot limit
 
 // The publish dialog can only produce definitions whose components reference existing physical
 // slots, so a payload whose components point at slots that do not exist (or at another mixed
-// slot) or that carries fewer than two components is broken. The load reports it through the
+// slot) or that carries no components is broken. The load reports it through the
 // same channel as every other rejected input instead of shipping a mix the GUI integrity check
 // would only flag later.
 TEST_CASE("Published 3MF rejects a mixed filament definition with impossible components", "[Preset][Bundle][Published]")
@@ -6446,9 +6446,9 @@ TEST_CASE("Published 3MF rejects a mixed filament definition with impossible com
     mix.color           = "#800080";
     mix.keys            = { "filament_is_mixed", "filament_mixed_components", "filament_mixed_sublayer_ratios" };
 
-    for (const char *components : { "1,4", "1,3", "1" }) {
+    for (const char *components : { "1,4", "1,3", "" }) {
         // The claimed components: "1,4" names a slot past the final count, "1,3" names the mix
-        // slot itself (1-based), "1" is not enough components to blend.
+        // slot itself (1-based), "" names none. (One component, such as "1", is a valid slot.)
         INFO("components = " << components);
         PresetBundle bundle;
         Preset &pla = add_inmemory_preset(bundle.filaments, "My PLA");
@@ -6472,8 +6472,8 @@ TEST_CASE("Published 3MF rejects a mixed filament definition with impossible com
         CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_mixed_components")->values[2].empty());
         CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_mixed_sublayer_ratios")->values[2].empty());
         // Reported through the shared rejection channel.
-        if (std::string(components) == "1")
-            CHECK(contains_key(pub.skipped_keys, "material:GFL99 (mixed filament definition: needs at least two components)"));
+        if (std::string(components).empty())
+            CHECK(contains_key(pub.skipped_keys, "material:GFL99 (mixed filament definition: has no components)"));
         else
             CHECK(contains_key(pub.skipped_keys, "material:GFL99 (mixed filament definition: components reference missing slots)"));
         // The slot change was surfaced like the other slot adaptations.
@@ -6741,7 +6741,7 @@ TEST_CASE("Published 3MF reports a relocated mixed filament whose payload cells 
     CHECK(bundle.is_mixed_filament(5));
     CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_mixed_components")->values[5].empty());
     CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_mixed_sublayer_ratios")->values[5].empty());
-    CHECK(contains_key(pub.skipped_keys, "material:GFL99 (mixed filament definition: needs at least two components)"));
+    CHECK(contains_key(pub.skipped_keys, "material:GFL99 (mixed filament definition: has no components)"));
     CHECK(pub.material_replacements[1].find("slot 5: mixed filament definition could not be imported") != std::string::npos);
     // The five real slots kept their colours.
     CHECK(std::equal(receiver_colours.begin(), receiver_colours.end(),
